@@ -9,9 +9,10 @@
 ## 核心特性（v0.1）
 
 - **零花括号 · Markdown 风格缩进语法**：告别 `{ }` 和难记的括号组合，只需 `id: 名称 (形状)` + 缩进即可定义节点、端口和分组。
-- **确定性空间排版**：通过 `row:`、`col:`、`_` 对称占位符和 `group 标题:` 精确控制横排对齐、居中主轴与嵌套安全区，连线再复杂也不会破坏主图布局。
-- **单边多连接点（Multi-Port）**：支持在节点的 `top / bottom / left / right` 任意边按顺序声明多个具名端口（如交换机底边 `eth0, eth1, eth2, eth3`），精确到端口连线。
-- **智能正交避障布线**：内置正交通道网格 + A\* 避障路由器，自动绕开节点和分组标题徽章，带转弯与交叉避让，输出平滑圆角矢量 SVG。
+- **确定性空间排版与通用卡片网格**：通过 `row:`、`col:`、`_` 对称占位符、`group` 和 `grid: 4字`（或像素/`auto`）精确控制横排对齐、等宽网格、多行语义折行与自适应高度，连线再复杂也不会破坏主图布局。
+- **单边多连接点 & 分组框连线**：支持在节点的 `top / bottom / left / right` 任意边按顺序声明多个具名端口（如交换机底边 `eth0, eth1, eth2, eth3`），也支持直接将连线挂接到 `group` 分组框边界。
+- **自定义彩色线型与自动避障图例**：通过 `link` 定义带宽/网络平面配色与线型，用 `--[type]--` / `-[type]->` 引用，自动在无碰撞位置生成 `legend` 图例框。
+- **多平面平行总线 & 智能正交避障布线**：支持 `(...)` 共享干线并线、`bus:` 轨道排序、相邻走廊直连折线等距嵌套分道、异线支线防共线排斥与纯几何透明立交断口；底层内置正交通道网格 + A\* 避障路由器，输出平滑圆角矢量 SVG。
 - **Markdown 无缝扩展**：内置 `markdown-it` 插件（支持 ```` ```mdtopo ```` 代码块，兼容 ```` ```mdplot ````），自带本地实时预览 Playground（含浅/深色主题、端口标签开关、SVG 导出及 Markdown 混合预览）。
 
 ---
@@ -53,6 +54,40 @@ lb.p2 -> web2.top
 lb.p3 -> web3.top
 web1, web2, web3 -> db_m.top
 db_m.right -.-> db_s.left : 主从同步
+```
+````
+
+### 进阶示例：多平面并行总线、自动图例与等宽组件网格
+
+````markdown
+```mdtopo
+title: 数据中心多平面网络与运维池
+legend: top-left
+
+link mgmt: 平台管理网 10GE (black)
+link biz:  业务网 10GE (orange)
+link pub:  存储Public 25GE (green)
+
+group 计算集群 (blue):
+  row: sw_mgmt, sw_biz, sw_pub
+  bus: mgmt, biz, pub
+  row: stor, calc, db, ctrl
+
+group ops_zone "运维管理区" (blue):
+  grid: 4字
+  row: ztna, otp, bastion
+  row: vuln, edr, soc
+  row: ops_term, monitor, _
+
+row: ops_acc
+
+# 共享干线并线（自动按 bus 轨序等距平行、异线支线防重合、交叉透明断口）
+sw_mgmt --[mgmt]-- (stor, calc, db, ctrl)
+sw_biz  --[biz]--  (calc, db, ctrl)
+sw_pub  --[pub]--  (stor, calc, db)
+
+# 分组框底边直接引线接入
+ops_zone.bottom -[biz]-> ops_acc.top
 ```
 ````
 
@@ -98,8 +133,9 @@ tests/
 
 ## 路线图（规划中）
 
-- [ ] **水平网络总线（`bus`）**：支持数据中心/政务云多平面彩色总线（管理网、业务网、存储 Public/Cluster、IPMI）
-- [ ] **自定义连线类型与自动图例（`link` & `legend`）**：按带宽/网络平面配色并自动生成图例框
+- [x] **水平/垂直共享干线与多平面网络总线（`bus` & `(...)`）**：支持数据中心/政务云多平面彩色总线（管理网、业务网、存储 Public/Cluster、IPMI）、透明立交断口与走廊折线等距分道
+- [x] **自定义连线类型与自动避障图例（`link` & `legend`）**：按带宽/网络平面配色并自动生成图例框
+- [x] **分组框连线与通用卡片网格（`group id` & `grid`）**：支持分组框边框直连、按字数/像素统一卡片宽度与多行语义折行
 - [ ] **双链路并行 & HA 标记**：高可用冗余双线自动错开排布
 - [ ] **同排分组等高对齐 & 专业网络设备矢量图标**
 - [ ] **VS Code / Obsidian Markdown 预览插件**
