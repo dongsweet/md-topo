@@ -10,6 +10,19 @@ import {
   renderMarkdownWithMdTopo,
 } from '../src/markdown/plugin';
 import { PRESETS } from '../src/playground/presets';
+import {
+  createDoc,
+  deleteDoc,
+  duplicateDoc,
+  getActiveDoc,
+  loadWorkspace,
+  renameDoc,
+  restoreBuiltinDocs,
+  saveWorkspace,
+  StorageLike,
+  updateDocContent,
+  updateDocMode,
+} from '../src/playground/storage';
 
 describe('md-topo parser', () => {
   it('parses indented multi-port nodes, groups, rows, spacers and edges without braces', () => {
@@ -517,5 +530,61 @@ group mixed "混排池" (slate):
     expect(long1.height).toBe(s3.height);
     expect(s1.height).toBe(s2.height);
     expect(long1.height).toBeGreaterThan(s1.height);
+  });
+});
+
+describe('playground localStorage workspace storage', () => {
+  const createMemoryStorage = (): StorageLike => {
+    const store = new Map<string, string>();
+    return {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+    };
+  };
+
+  it('initializes with built-in presets and supports create, rename, duplicate, edit, delete, and restore', () => {
+    const mem = createMemoryStorage();
+    let ws = loadWorkspace(mem);
+    expect(ws.docs.length).toBe(PRESETS.length);
+    const firstId = ws.activeId;
+
+    // Create new DSL doc
+    ws = createDoc(ws, { name: '测试架构', mode: 'dsl' });
+    expect(ws.docs.length).toBe(PRESETS.length + 1);
+    expect(getActiveDoc(ws).name).toBe('测试架构');
+
+    // Rename & update content & switch mode
+    ws = renameDoc(ws, ws.activeId, '核心架构图');
+    ws = updateDocContent(ws, ws.activeId, 'a -> b');
+    ws = updateDocMode(ws, ws.activeId, 'markdown');
+    saveWorkspace(ws, mem);
+
+    // Reload from localStorage and verify persistence
+    const reloaded = loadWorkspace(mem);
+    expect(getActiveDoc(reloaded).name).toBe('核心架构图');
+    expect(getActiveDoc(reloaded).content).toBe('a -> b');
+    expect(getActiveDoc(reloaded).mode).toBe('markdown');
+
+    // Duplicate & delete a built-in preset, then restore missing built-in
+    let ws2 = duplicateDoc(reloaded, reloaded.activeId);
+    expect(getActiveDoc(ws2).name).toBe('核心架构图 副本');
+
+    ws2 = deleteDoc(ws2, firstId);
+    expect(ws2.docs.some((d) => d.id === firstId)).toBe(false);
+
+    const restored = restoreBuiltinDocs(ws2);
+    expect(restored.addedCount).toBe(1);
+    expect(restored.state.docs.some((d) => d.builtinId === PRESETS[0].id)).toBe(true);
+
+    // Deleting all docs still leaves 1 valid blank document
+    let wsEmpty = restored.state;
+    while (wsEmpty.docs.length > 1) {
+      wsEmpty = deleteDoc(wsEmpty, wsEmpty.docs[0].id);
+    }
+    wsEmpty = deleteDoc(wsEmpty, wsEmpty.docs[0].id);
+    expect(wsEmpty.docs.length).toBe(1);
+    expect(getActiveDoc(wsEmpty)).toBeDefined();
   });
 });
