@@ -1,12 +1,17 @@
 import {
+  EdgeStyle,
   LayoutResult,
+  LinkColor,
+  LinkSpec,
   NodeTone,
   PlacedGroup,
+  PlacedLegend,
   PlacedNode,
   PlacedPort,
   Point,
   RenderOptions,
   RoutedEdge,
+  RoutedTrunk,
   ThemeMode,
 } from './types';
 import { estimateTextWidth } from './layout';
@@ -29,10 +34,15 @@ interface ThemePalette {
   edgeLabelBg: string;
   edgeLabelBorder: string;
   edgeLabelText: string;
+  legendBg: string;
+  legendBorder: string;
+  legendTitleText: string;
+  legendText: string;
   portFill: string;
   portStroke: string;
   portLabelText: string;
   shadow: string;
+  linkColors: Record<string, string>;
   tones: Record<NodeTone, TonePalette>;
 }
 
@@ -44,10 +54,28 @@ const LIGHT_THEME: ThemePalette = {
   edgeLabelBg: '#ffffff',
   edgeLabelBorder: '#e2e8f0',
   edgeLabelText: '#334155',
+  legendBg: '#ffffff',
+  legendBorder: '#cbd5e1',
+  legendTitleText: '#475569',
+  legendText: '#1e293b',
   portFill: '#ffffff',
   portStroke: '#2563eb',
   portLabelText: '#475569',
   shadow: 'rgba(15, 23, 42, 0.08)',
+  linkColors: {
+    default: '#64748b',
+    black: '#1e293b',
+    slate: '#334155',
+    gray: '#64748b',
+    blue: '#2563eb',
+    cyan: '#0891b2',
+    green: '#16a34a',
+    amber: '#ea580c',
+    orange: '#ea580c',
+    red: '#dc2626',
+    brown: '#9a3412',
+    purple: '#7c3aed',
+  },
   tones: {
     default: {
       fill: '#ffffff',
@@ -123,10 +151,28 @@ const DARK_THEME: ThemePalette = {
   edgeLabelBg: '#1e293b',
   edgeLabelBorder: '#334155',
   edgeLabelText: '#e2e8f0',
+  legendBg: '#1e293b',
+  legendBorder: '#475569',
+  legendTitleText: '#94a3b8',
+  legendText: '#e2e8f0',
   portFill: '#0f172a',
   portStroke: '#60a5fa',
   portLabelText: '#94a3b8',
   shadow: 'rgba(0, 0, 0, 0.38)',
+  linkColors: {
+    default: '#94a3b8',
+    black: '#e2e8f0',
+    slate: '#cbd5e1',
+    gray: '#94a3b8',
+    blue: '#60a5fa',
+    cyan: '#22d3ee',
+    green: '#4ade80',
+    amber: '#fb923c',
+    orange: '#fb923c',
+    red: '#f87171',
+    brown: '#fdba74',
+    purple: '#a78bfa',
+  },
   tones: {
     default: {
       fill: '#1e293b',
@@ -202,14 +248,128 @@ function esc(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildRoundedPolylinePath(points: Point[], radius = 8): string {
-  if (points.length === 0) return '';
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
-  if (points.length === 2) {
-    return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
+function resolveColorHex(color: LinkColor, theme: ThemePalette): string {
+  if (color.startsWith('#')) return color;
+  return theme.linkColors[color] ?? theme.edge;
+}
+
+function resolveEdgeStroke(
+  linkType: string | undefined,
+  style: EdgeStyle,
+  links: Map<string, LinkSpec>,
+  theme: ThemePalette
+): string {
+  if (linkType) {
+    const def = links.get(linkType);
+    if (def) {
+      return resolveColorHex(def.color, theme);
+    }
+  }
+  return style === 'thick' ? theme.edgeThick : theme.edge;
+}
+
+function markerIdForColor(hex: string, thick: boolean): string {
+  const safe = hex.replace(/[^a-zA-Z0-9]/g, '');
+  return `mp-arrow-${safe}${thick ? '-t' : ''}`;
+}
+
+interface HorizontalSpan {
+  ownerId: string;
+  x1: number;
+  x2: number;
+  y: number;
+}
+
+const CROSSING_GAP_HALF = 3.6;
+
+/**
+ * Emit SVG path commands for a vertical straight segment `(x, y1) -> (x, y2)`,
+ * splitting cleanly with transparent under-pass gaps wherever an unrelated
+ * horizontal wire crosses it.
+ */
+function buildVerticalSegmentWithGaps(
+  x: number,
+  y1: number,
+  y2: number,
+  ownerId: string,
+  hSpans: HorizontalSpan[],
+  startWithMove: boolean
+): string {
+  const minY = Math.min(y1, y2);
+  const maxY = Math.max(y1, y2);
+  const goingDown = y2 >= y1;
+
+  // Find crossing Y coordinates strictly inside this vertical segment
+  const cuts: number[] = [];
+  for (const h of hSpans) {
+    if (h.ownerId === ownerId) continue;
+    if (x > h.x1 + 2 && x < h.x2 - 2 && h.y > minY + 5 && h.y < maxY - 5) {
+      cuts.push(h.y);
+    }
   }
 
-  let d = `M ${points[0].x} ${points[0].y}`;
+  const prefix = startWithMove ? `M ${x.toFixed(1)} ${y1.toFixed(1)}` : '';
+  if (cuts.length === 0) {
+    return `${prefix} L ${x.toFixed(1)} ${y2.toFixed(1)}`;
+  }
+
+  // Merge overlapping gap intervals along [minY, maxY]
+  cuts.sort((a, b) => a - b);
+  const gaps: [number, number][] = [];
+  for (const cy of cuts) {
+    const gStart = Math.max(minY + 1.5, cy - CROSSING_GAP_HALF);
+    const gEnd = Math.min(maxY - 1.5, cy + CROSSING_GAP_HALF);
+    if (gStart >= gEnd) continue;
+    const prev = gaps[gaps.length - 1];
+    if (prev && gStart <= prev[1] + 0.5) {
+      prev[1] = Math.max(prev[1], gEnd);
+    } else {
+      gaps.push([gStart, gEnd]);
+    }
+  }
+
+  if (gaps.length === 0) {
+    return `${prefix} L ${x.toFixed(1)} ${y2.toFixed(1)}`;
+  }
+
+  const orderedGaps = goingDown ? gaps : [...gaps].reverse();
+  let d = prefix;
+  for (const [gLo, gHi] of orderedGaps) {
+    const before = goingDown ? gLo : gHi;
+    const after = goingDown ? gHi : gLo;
+    d += ` L ${x.toFixed(1)} ${before.toFixed(1)} M ${x.toFixed(1)} ${after.toFixed(1)}`;
+  }
+  d += ` L ${x.toFixed(1)} ${y2.toFixed(1)}`;
+  return d;
+}
+
+function buildRoundedPolylinePath(
+  points: Point[],
+  radius = 8,
+  ownerId?: string,
+  hSpans?: HorizontalSpan[]
+): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+
+  const appendSegment = (ax: number, ay: number, bx: number, by: number): string => {
+    if (ownerId && hSpans && Math.abs(ax - bx) < 0.5 && Math.abs(by - ay) > 10) {
+      return buildVerticalSegmentWithGaps(ax, ay, by, ownerId, hSpans, false);
+    }
+    return ` L ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  };
+
+  if (points.length === 2) {
+    return (
+      `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}` +
+      appendSegment(points[0].x, points[0].y, points[1].x, points[1].y)
+    );
+  }
+
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  let curX = points[0].x;
+  let curY = points[0].y;
+
   for (let i = 1; i < points.length - 1; i++) {
     const prev = points[i - 1];
     const curr = points[i];
@@ -225,7 +385,9 @@ function buildRoundedPolylinePath(points: Point[], radius = 8): string {
 
     const r = Math.min(radius, len1 / 2, len2 / 2);
     if (r < 0.5) {
-      d += ` L ${curr.x} ${curr.y}`;
+      d += appendSegment(curX, curY, curr.x, curr.y);
+      curX = curr.x;
+      curY = curr.y;
       continue;
     }
 
@@ -234,11 +396,14 @@ function buildRoundedPolylinePath(points: Point[], radius = 8): string {
     const p2x = curr.x + (v2x / len2) * r;
     const p2y = curr.y + (v2y / len2) * r;
 
-    d += ` L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`;
+    d += appendSegment(curX, curY, p1x, p1y);
+    d += ` Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`;
+    curX = p2x;
+    curY = p2y;
   }
 
   const last = points[points.length - 1];
-  d += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+  d += appendSegment(curX, curY, last.x, last.y);
   return d;
 }
 
@@ -318,7 +483,11 @@ function renderNodeShape(node: PlacedNode, tone: TonePalette): string {
   }
 }
 
-function renderPortBadge(port: PlacedPort, theme: ThemePalette, showLabel: boolean): string {
+function renderPortBadge(
+  port: PlacedPort,
+  theme: ThemePalette,
+  showLabel: boolean
+): string {
   let labelSvg = '';
   if (showLabel) {
     let lx = port.x;
@@ -353,8 +522,29 @@ function renderPortBadge(port: PlacedPort, theme: ThemePalette, showLabel: boole
 function renderNode(node: PlacedNode, theme: ThemePalette): string {
   const tone = theme.tones[node.tone] ?? theme.tones.default;
   const cx = node.x + node.width / 2;
-  const labelOffsetY = node.shape === 'cylinder' ? 5 : 4.5;
-  const cy = node.y + node.height / 2 + labelOffsetY;
+  const lines =
+    node.labelLines && node.labelLines.length > 0
+      ? node.labelLines
+      : [node.label];
+  const fontSize = node.labelFontSize ?? 14;
+  const lineHeight = fontSize <= 12.5 ? 15 : 18;
+  const shapeOffsetY = node.shape === 'cylinder' ? 4 : 0;
+  const centerY = node.y + node.height / 2 + shapeOffsetY;
+  const totalSpan = (lines.length - 1) * lineHeight;
+  const firstBaselineY = centerY - totalSpan / 2 + fontSize * 0.34;
+
+  const textSvg = lines
+    .map((line, idx) => {
+      const ly = firstBaselineY + idx * lineHeight;
+      const lineW = estimateTextWidth(line, fontSize);
+      const clampAttr =
+        node.labelMaxWidth && lineW > node.labelMaxWidth + 1
+          ? ` textLength="${node.labelMaxWidth}" lengthAdjust="spacingAndGlyphs"`
+          : '';
+      return `<text x="${cx}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="${fontSize}" font-weight="500"
+      fill="${tone.text}" class="mp-text"${clampAttr}>${esc(line)}</text>`;
+    })
+    .join('\n    ');
 
   const portsSvg = node.explicitPorts
     .map((p) => renderPortBadge(p, theme, node.showPorts))
@@ -363,47 +553,250 @@ function renderNode(node: PlacedNode, theme: ThemePalette): string {
   return `
   <g class="mp-node" data-node-id="${esc(node.id)}">
     ${renderNodeShape(node, tone)}
-    <text x="${cx}" y="${cy}" text-anchor="middle" font-size="14" font-weight="500"
-      fill="${tone.text}" class="mp-text">${esc(node.label)}</text>
+    ${textSvg}
     ${portsSvg}
   </g>`;
 }
 
-function renderEdge(edge: RoutedEdge, theme: ThemePalette): string {
-  const { spec, points, labelPos } = edge;
-  const d = buildRoundedPolylinePath(points, 8);
-  const stroke = spec.style === 'thick' ? theme.edgeThick : theme.edge;
-  const strokeWidth = spec.style === 'thick' ? 2.6 : 1.7;
-  const dashAttr = spec.style === 'dashed' ? ' stroke-dasharray="6 4"' : '';
-
-  const markerSuffix = spec.style === 'thick' ? 'thick' : 'normal';
-  const markerEnd = spec.arrowEnd
-    ? ` marker-end="url(#mp-arrow-${markerSuffix})"`
-    : '';
-  const markerStart = spec.arrowStart
-    ? ` marker-start="url(#mp-arrow-${markerSuffix})"`
-    : '';
-
-  let labelSvg = '';
-  if (spec.label && labelPos) {
-    const lw = estimateTextWidth(spec.label, 12) + 14;
-    const lh = 20;
-    labelSvg = `
+function renderLabelPill(
+  text: string,
+  pos: Point,
+  theme: ThemePalette
+): string {
+  const lw = estimateTextWidth(text, 12) + 14;
+  const lh = 20;
+  return `
     <g class="mp-edge-label">
-      <rect x="${(labelPos.x - lw / 2).toFixed(1)}" y="${(labelPos.y - lh / 2).toFixed(1)}"
+      <rect x="${(pos.x - lw / 2).toFixed(1)}" y="${(pos.y - lh / 2).toFixed(1)}"
         width="${lw}" height="${lh}" rx="5" ry="5"
         fill="${theme.edgeLabelBg}" stroke="${theme.edgeLabelBorder}" stroke-width="1" />
-      <text x="${labelPos.x.toFixed(1)}" y="${(labelPos.y + 4).toFixed(1)}"
+      <text x="${pos.x.toFixed(1)}" y="${(pos.y + 4).toFixed(1)}"
         text-anchor="middle" font-size="11.5" font-weight="500"
-        fill="${theme.edgeLabelText}" class="mp-text">${esc(spec.label)}</text>
+        fill="${theme.edgeLabelText}" class="mp-text">${esc(text)}</text>
     </g>`;
-  }
+}
+
+function renderEdge(
+  edge: RoutedEdge,
+  links: Map<string, LinkSpec>,
+  theme: ThemePalette,
+  hSpans: HorizontalSpan[]
+): string {
+  const { spec, points, labelPos } = edge;
+  const d = buildRoundedPolylinePath(points, 8, spec.id, hSpans);
+  const stroke = resolveEdgeStroke(spec.linkType, spec.style, links, theme);
+  const isThick = spec.style === 'thick';
+  const strokeWidth = isThick ? 2.6 : 1.75;
+  const dashAttr = spec.style === 'dashed' ? ' stroke-dasharray="6 4"' : '';
+
+  const mid = markerIdForColor(stroke, isThick);
+  const markerEnd = spec.arrowEnd ? ` marker-end="url(#${mid})"` : '';
+  const markerStart = spec.arrowStart ? ` marker-start="url(#${mid})"` : '';
+
+  const labelSvg =
+    spec.label && labelPos ? renderLabelPill(spec.label, labelPos, theme) : '';
 
   return `
-  <g class="mp-edge" data-edge-id="${esc(spec.id)}">
+  <g class="mp-edge" data-edge-id="${esc(spec.id)}"${spec.linkType ? ` data-link-type="${esc(spec.linkType)}"` : ''}>
     <path d="${d}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}"
       stroke-linecap="round" stroke-linejoin="round"${dashAttr}${markerStart}${markerEnd} />
     ${labelSvg}
+  </g>`;
+}
+
+function renderTrunk(
+  trunk: RoutedTrunk,
+  links: Map<string, LinkSpec>,
+  theme: ThemePalette,
+  hSpans: HorizontalSpan[]
+): string {
+  const { spec, orientation, barStart, barEnd, drops, labelPos } = trunk;
+  const stroke = resolveEdgeStroke(spec.linkType, spec.style, links, theme);
+  const isThick = spec.style === 'thick';
+  const strokeWidth = isThick ? 2.6 : 1.9;
+  const dashAttr = spec.style === 'dashed' ? ' stroke-dasharray="6 4"' : '';
+  const mid = markerIdForColor(stroke, isThick);
+  const isH = orientation === 'horizontal';
+
+  const parts: string[] = [];
+  const barLen = isH
+    ? Math.abs(barEnd.x - barStart.x)
+    : Math.abs(barEnd.y - barStart.y);
+
+  const dropAttrFor = (isTarget: boolean): string => {
+    if (isTarget && spec.arrowEnd) return ` marker-end="url(#${mid})"`;
+    if (!isTarget && spec.arrowStart) return ` marker-end="url(#${mid})"`;
+    return '';
+  };
+
+  if (barLen < 0.8) {
+    // Degenerate straight alignment: draw clean direct segments between drops & busPoint
+    for (const d of drops) {
+      const mAttr = dropAttrFor(d.isTarget);
+      const pathD = isH
+        ? buildVerticalSegmentWithGaps(
+            d.busPoint.x,
+            d.busPoint.y,
+            d.port.y,
+            spec.id,
+            hSpans,
+            true
+          )
+        : `M ${d.busPoint.x.toFixed(1)} ${d.busPoint.y.toFixed(1)} L ${d.port.x.toFixed(1)} ${d.port.y.toFixed(1)}`;
+      parts.push(
+        `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round"${dashAttr}${mAttr} />`
+      );
+    }
+  } else {
+    // Identify drops sitting at the two ends of the bus bar for smooth rounded outer corners
+    const startDrops = drops.filter((d) =>
+      isH
+        ? Math.abs(d.busPoint.x - barStart.x) < 0.8
+        : Math.abs(d.busPoint.y - barStart.y) < 0.8
+    );
+    const endDrops = drops.filter((d) =>
+      isH
+        ? Math.abs(d.busPoint.x - barEnd.x) < 0.8
+        : Math.abs(d.busPoint.y - barEnd.y) < 0.8
+    );
+
+    const singleStart = startDrops.length === 1 ? startDrops[0] : null;
+    const singleEnd =
+      endDrops.length === 1 && endDrops[0] !== singleStart ? endDrops[0] : null;
+
+    let rStart = 0;
+    let rEnd = 0;
+
+    if (singleStart) {
+      const dropLen = isH
+        ? Math.abs(singleStart.port.y - barStart.y)
+        : Math.abs(singleStart.port.x - barStart.x);
+      rStart = Math.min(6, barLen / 2, dropLen / 2);
+      if (rStart < 1.5) rStart = 0;
+    }
+    if (singleEnd) {
+      const dropLen = isH
+        ? Math.abs(singleEnd.port.y - barEnd.y)
+        : Math.abs(singleEnd.port.x - barEnd.x);
+      rEnd = Math.min(6, barLen / 2, dropLen / 2);
+      if (rEnd < 1.5) rEnd = 0;
+    }
+
+    // 1. Main bus bar (trimmed at rounded outer corners)
+    const bx1 = isH ? barStart.x + rStart : barStart.x;
+    const by1 = isH ? barStart.y : barStart.y + rStart;
+    const bx2 = isH ? barEnd.x - rEnd : barEnd.x;
+    const by2 = isH ? barEnd.y : barEnd.y - rEnd;
+
+    const mainBarD = isH
+      ? `M ${bx1.toFixed(1)} ${by1.toFixed(1)} L ${bx2.toFixed(1)} ${by2.toFixed(1)}`
+      : buildVerticalSegmentWithGaps(bx1, by1, by2, spec.id, hSpans, true);
+
+    parts.push(
+      `<path d="${mainBarD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round"${dashAttr} />`
+    );
+
+    // 2. Drops (rounded corner for unique outer ends, crisp T-junctions + dots for interior drops)
+    const dotCoords = new Set<string>();
+
+    for (const d of drops) {
+      const mAttr = dropAttrFor(d.isTarget);
+
+      if (d === singleStart && rStart > 0) {
+        const dirY = Math.sign(d.port.y - barStart.y);
+        const dirX = Math.sign(d.port.x - barStart.x);
+        const pathD = isH
+          ? `M ${(barStart.x + rStart).toFixed(1)} ${barStart.y.toFixed(1)} Q ${barStart.x.toFixed(1)} ${barStart.y.toFixed(1)} ${barStart.x.toFixed(1)} ${(barStart.y + dirY * rStart).toFixed(1)}` +
+            buildVerticalSegmentWithGaps(
+              barStart.x,
+              barStart.y + dirY * rStart,
+              d.port.y,
+              spec.id,
+              hSpans,
+              false
+            )
+          : `M ${barStart.x.toFixed(1)} ${(barStart.y + rStart).toFixed(1)} Q ${barStart.x.toFixed(1)} ${barStart.y.toFixed(1)} ${(barStart.x + dirX * rStart).toFixed(1)} ${barStart.y.toFixed(1)} L ${d.port.x.toFixed(1)} ${d.port.y.toFixed(1)}`;
+        parts.push(
+          `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}${mAttr} />`
+        );
+      } else if (d === singleEnd && rEnd > 0) {
+        const dirY = Math.sign(d.port.y - barEnd.y);
+        const dirX = Math.sign(d.port.x - barEnd.x);
+        const pathD = isH
+          ? `M ${(barEnd.x - rEnd).toFixed(1)} ${barEnd.y.toFixed(1)} Q ${barEnd.x.toFixed(1)} ${barEnd.y.toFixed(1)} ${barEnd.x.toFixed(1)} ${(barEnd.y + dirY * rEnd).toFixed(1)}` +
+            buildVerticalSegmentWithGaps(
+              barEnd.x,
+              barEnd.y + dirY * rEnd,
+              d.port.y,
+              spec.id,
+              hSpans,
+              false
+            )
+          : `M ${barEnd.x.toFixed(1)} ${(barEnd.y - rEnd).toFixed(1)} Q ${barEnd.x.toFixed(1)} ${barEnd.y.toFixed(1)} ${(barEnd.x + dirX * rEnd).toFixed(1)} ${barEnd.y.toFixed(1)} L ${d.port.x.toFixed(1)} ${d.port.y.toFixed(1)}`;
+        parts.push(
+          `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}${mAttr} />`
+        );
+      } else {
+        const pathD = isH
+          ? buildVerticalSegmentWithGaps(
+              d.busPoint.x,
+              d.busPoint.y,
+              d.port.y,
+              spec.id,
+              hSpans,
+              true
+            )
+          : `M ${d.busPoint.x.toFixed(1)} ${d.busPoint.y.toFixed(1)} L ${d.port.x.toFixed(1)} ${d.port.y.toFixed(1)}`;
+        parts.push(
+          `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round"${dashAttr}${mAttr} />`
+        );
+        const dk = `${Math.round(d.busPoint.x * 2)},${Math.round(d.busPoint.y * 2)}`;
+        if (!dotCoords.has(dk)) {
+          dotCoords.add(dk);
+          parts.push(
+            `<circle cx="${d.busPoint.x.toFixed(1)}" cy="${d.busPoint.y.toFixed(1)}" r="2.6" fill="${stroke}" class="mp-trunk-dot" />`
+          );
+        }
+      }
+    }
+  }
+
+  const labelSvg =
+    spec.label && labelPos ? renderLabelPill(spec.label, labelPos, theme) : '';
+
+  return `
+  <g class="mp-trunk" data-trunk-id="${esc(spec.id)}"${spec.linkType ? ` data-link-type="${esc(spec.linkType)}"` : ''}>
+    ${parts.join('\n    ')}
+    ${labelSvg}
+  </g>`;
+}
+
+function renderLegend(legend: PlacedLegend, theme: ThemePalette): string {
+  const rows = legend.items
+    .map((item, idx) => {
+      const stroke = resolveColorHex(item.color, theme);
+      const sw = item.style === 'thick' ? 2.8 : 2.1;
+      const dash = item.style === 'dashed' ? ' stroke-dasharray="5 3"' : '';
+      const rowY = legend.y + 36 + idx * 22;
+      const lx1 = legend.x + 14;
+      const lx2 = lx1 + 26;
+
+      return `
+      <line x1="${lx1}" y1="${rowY}" x2="${lx2}" y2="${rowY}"
+        stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"${dash} />
+      <text x="${lx2 + 10}" y="${rowY + 4}" font-size="11.5" font-weight="500"
+        fill="${theme.legendText}" class="mp-text">${esc(item.label)}</text>`;
+    })
+    .join('');
+
+  return `
+  <g class="mp-legend">
+    <rect x="${legend.x}" y="${legend.y}" width="${legend.width}" height="${legend.height}"
+      rx="10" ry="10" fill="${theme.legendBg}" stroke="${theme.legendBorder}" stroke-width="1.2"
+      filter="url(#mp-shadow)" />
+    <text x="${legend.x + 14}" y="${legend.y + 20}" font-size="11.5" font-weight="700"
+      fill="${theme.legendTitleText}" class="mp-text">连线图例</text>
+    ${rows}
   </g>`;
 }
 
@@ -414,6 +807,40 @@ export function renderSvg(
   const mode: ThemeMode = options.theme ?? 'light';
   const theme = mode === 'dark' ? DARK_THEME : LIGHT_THEME;
 
+  // Collect all unique (strokeColor, isThick) arrow markers needed
+  const markers = new Map<string, { color: string; thick: boolean }>();
+  const registerMarker = (color: string, thick: boolean) => {
+    const id = markerIdForColor(color, thick);
+    if (!markers.has(id)) {
+      markers.set(id, { color, thick });
+    }
+  };
+  // Always keep default markers
+  registerMarker(theme.edge, false);
+  registerMarker(theme.edgeThick, true);
+
+  for (const e of layout.edges) {
+    if (e.spec.arrowStart || e.spec.arrowEnd) {
+      const c = resolveEdgeStroke(e.spec.linkType, e.spec.style, layout.links, theme);
+      registerMarker(c, e.spec.style === 'thick');
+    }
+  }
+  for (const t of layout.trunks) {
+    if (t.spec.arrowStart || t.spec.arrowEnd) {
+      const c = resolveEdgeStroke(t.spec.linkType, t.spec.style, layout.links, theme);
+      registerMarker(c, t.spec.style === 'thick');
+    }
+  }
+
+  const markerDefs = Array.from(markers.entries())
+    .map(([id, { color, thick }]) => {
+      const size = thick ? 7.5 : 7;
+      return `<marker id="${id}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="${size}" markerHeight="${size}" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${color}" />
+    </marker>`;
+    })
+    .join('\n    ');
+
   // Render outer groups before nested inner groups
   const sortedGroups = [...layout.groups].sort((a, b) => a.depth - b.depth);
 
@@ -422,23 +849,58 @@ export function renderSvg(
         fill="${theme.titleText}" class="mp-text">${esc(layout.title)}</text>`
     : '';
 
+  // Collect all horizontal wire spans so vertical wires crossing them render crisp under-pass gaps
+  const hSpans: HorizontalSpan[] = [];
+  for (const t of layout.trunks) {
+    if (t.orientation === 'horizontal') {
+      const x1 = Math.min(t.barStart.x, t.barEnd.x);
+      const x2 = Math.max(t.barStart.x, t.barEnd.x);
+      if (x2 - x1 > 1) {
+        hSpans.push({ ownerId: t.spec.id, x1, x2, y: t.barStart.y });
+      }
+    } else {
+      for (const d of t.drops) {
+        const x1 = Math.min(d.port.x, d.busPoint.x);
+        const x2 = Math.max(d.port.x, d.busPoint.x);
+        if (x2 - x1 > 1) {
+          hSpans.push({ ownerId: t.spec.id, x1, x2, y: d.port.y });
+        }
+      }
+    }
+  }
+  for (const e of layout.edges) {
+    for (let i = 0; i < e.points.length - 1; i++) {
+      const a = e.points[i];
+      const b = e.points[i + 1];
+      if (Math.abs(a.y - b.y) < 0.5 && Math.abs(b.x - a.x) > 1) {
+        hSpans.push({
+          ownerId: e.spec.id,
+          x1: Math.min(a.x, b.x),
+          x2: Math.max(a.x, b.x),
+          y: a.y,
+        });
+      }
+    }
+  }
+
   const groupsSvg = sortedGroups.map((g) => renderGroup(g, theme)).join('');
-  const edgesSvg = layout.edges.map((e) => renderEdge(e, theme)).join('');
+  const trunksSvg = layout.trunks
+    .map((t) => renderTrunk(t, layout.links, theme, hSpans))
+    .join('');
+  const edgesSvg = layout.edges
+    .map((e) => renderEdge(e, layout.links, theme, hSpans))
+    .join('');
   const nodesSvg = Array.from(layout.nodes.values())
     .map((n) => renderNode(n, theme))
     .join('');
+  const legendSvg = layout.legend ? renderLegend(layout.legend, theme) : '';
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}" class="mdtopo-svg">
   <defs>
     <filter id="mp-shadow" x="-10%" y="-10%" width="125%" height="130%">
       <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="${theme.shadow}" />
     </filter>
-    <marker id="mp-arrow-normal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${theme.edge}" />
-    </marker>
-    <marker id="mp-arrow-thick" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${theme.edgeThick}" />
-    </marker>
+    ${markerDefs}
   </defs>
   <style>
     .mp-text {
@@ -448,7 +910,9 @@ export function renderSvg(
   <rect width="100%" height="100%" fill="${theme.bg}" rx="10" />
   ${titleSvg}
   <g class="mp-groups">${groupsSvg}</g>
+  <g class="mp-trunks">${trunksSvg}</g>
   <g class="mp-edges">${edgesSvg}</g>
   <g class="mp-nodes">${nodesSvg}</g>
+  ${legendSvg}
 </svg>`;
 }

@@ -15,6 +15,38 @@ export type ThemeMode = 'light' | 'dark';
 
 export type EdgeStyle = 'solid' | 'dashed' | 'thick';
 
+export type NamedLinkColor =
+  | 'default'
+  | 'black'
+  | 'slate'
+  | 'gray'
+  | 'blue'
+  | 'cyan'
+  | 'green'
+  | 'amber'
+  | 'orange'
+  | 'red'
+  | 'brown'
+  | 'purple';
+
+export type LinkColor = NamedLinkColor | `#${string}`;
+
+export type LegendPosition =
+  | 'auto'
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'hide';
+
+export interface LinkSpec {
+  id: string;
+  label: string;
+  color: LinkColor;
+  style: EdgeStyle;
+  line?: number;
+}
+
 export interface NodeSpec {
   id: string;
   label: string;
@@ -22,6 +54,8 @@ export interface NodeSpec {
   tone: NodeTone;
   ports: Record<PortSide, string[]>;
   showPorts?: boolean;
+  width?: number;
+  height?: number;
   line?: number;
 }
 
@@ -35,6 +69,22 @@ export interface EdgeSpec {
   from: EdgeEndpoint;
   to: EdgeEndpoint;
   style: EdgeStyle;
+  /** Whether the operator itself explicitly forced thick/dashed (otherwise style may inherit from linkType) */
+  styleExplicit?: boolean;
+  linkType?: string;
+  arrowStart: boolean;
+  arrowEnd: boolean;
+  label?: string;
+  line: number;
+}
+
+export interface TrunkSpec {
+  id: string;
+  from: EdgeEndpoint[];
+  to: EdgeEndpoint[];
+  style: EdgeStyle;
+  styleExplicit?: boolean;
+  linkType?: string;
   arrowStart: boolean;
   arrowEnd: boolean;
   label?: string;
@@ -47,10 +97,20 @@ export type LayoutItem =
   | { kind: 'row'; items: LayoutItem[] }
   | { kind: 'col'; items: LayoutItem[] }
   | {
+      kind: 'bus';
+      id: string;
+      lanes: string[];
+    }
+  | {
       kind: 'group';
       id: string;
       title: string;
       tone: NodeTone;
+      compact?: boolean;
+      grid?: {
+        cellWidth?: number;
+        auto?: boolean;
+      };
       items: LayoutItem[];
     };
 
@@ -63,9 +123,12 @@ export interface DiagramSpec {
   title?: string;
   theme?: ThemeMode;
   showPorts?: boolean;
+  legend?: LegendPosition;
+  links: Map<string, LinkSpec>;
   nodes: Map<string, NodeSpec>;
   layout: LayoutItem[];
   edges: EdgeSpec[];
+  trunks: TrunkSpec[];
   warnings: Diagnostic[];
 }
 
@@ -87,6 +150,9 @@ export interface PlacedPort {
 export interface PlacedNode {
   id: string;
   label: string;
+  labelLines?: string[];
+  labelFontSize?: number;
+  labelMaxWidth?: number;
   shape: NodeShape;
   tone: NodeTone;
   x: number;
@@ -109,6 +175,21 @@ export interface PlacedGroup {
   depth: number;
 }
 
+export interface PlacedBusLane {
+  linkType: string;
+  y: number;
+}
+
+export interface PlacedBus {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  lanes: PlacedBusLane[];
+  groupId?: string;
+}
+
 export interface RoutedEdge {
   spec: EdgeSpec;
   fromPort: PlacedPort;
@@ -117,13 +198,41 @@ export interface RoutedEdge {
   labelPos?: Point;
 }
 
+export interface TrunkDrop {
+  nodeId: string;
+  port: PlacedPort;
+  isTarget: boolean;
+  busPoint: Point;
+}
+
+export interface RoutedTrunk {
+  spec: TrunkSpec;
+  orientation: 'horizontal' | 'vertical';
+  barStart: Point;
+  barEnd: Point;
+  drops: TrunkDrop[];
+  labelPos?: Point;
+}
+
+export interface PlacedLegend {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  items: LinkSpec[];
+}
+
 export interface LayoutResult {
   title?: string;
   width: number;
   height: number;
+  links: Map<string, LinkSpec>;
   nodes: Map<string, PlacedNode>;
   groups: PlacedGroup[];
+  buses: PlacedBus[];
   edges: RoutedEdge[];
+  trunks: RoutedTrunk[];
+  legend?: PlacedLegend;
 }
 
 export interface RenderOptions {

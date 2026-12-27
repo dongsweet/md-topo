@@ -5,11 +5,16 @@ import {
   EdgeSpec,
   EdgeStyle,
   LayoutItem,
+  LegendPosition,
+  LinkColor,
+  LinkSpec,
+  NamedLinkColor,
   NodeShape,
   NodeSpec,
   NodeTone,
   PortSide,
   ThemeMode,
+  TrunkSpec,
 } from './types';
 
 export class ParseSyntaxError extends Error {
@@ -40,9 +45,45 @@ const VALID_TONES = new Set<NodeTone>([
   'slate',
 ]);
 
+const VALID_LINK_COLORS = new Set<NamedLinkColor>([
+  'default',
+  'black',
+  'slate',
+  'gray',
+  'blue',
+  'cyan',
+  'green',
+  'amber',
+  'orange',
+  'red',
+  'brown',
+  'purple',
+]);
+
+const VALID_EDGE_STYLES = new Set<EdgeStyle>(['solid', 'dashed', 'thick']);
+
+const VALID_LEGEND_POSITIONS = new Set<LegendPosition>([
+  'auto',
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+  'hide',
+]);
+
 interface ArrowToken {
   op: string;
   style: EdgeStyle;
+  arrowStart: boolean;
+  arrowEnd: boolean;
+}
+
+interface MatchedArrow {
+  index: number;
+  length: number;
+  style: EdgeStyle;
+  styleExplicit: boolean;
+  linkType?: string;
   arrowStart: boolean;
   arrowEnd: boolean;
 }
@@ -61,9 +102,15 @@ const ARROW_TOKENS: ArrowToken[] = [
   { op: '--', style: 'solid', arrowStart: false, arrowEnd: false },
 ];
 
+// Matches typed operators such as `--[biz]--`, `-[biz]->`, `==[forty]==>`, `-.[mirror].->`, `<-[biz]->`
+const TYPED_ARROW_RE =
+  /(<)?(===|==|-\.-|-\.|--|-)\[([\w\u4e00-\u9fa5-]+)\](===|==|\.-|-\.|--|-)(>)?/;
+
+type GroupLayoutItem = Extract<LayoutItem, { kind: 'group' }>;
+
 type StackFrame =
   | { indent: number; kind: 'node'; node: NodeSpec }
-  | { indent: number; kind: 'container'; items: LayoutItem[] };
+  | { indent: number; kind: 'container'; items: LayoutItem[]; group?: GroupLayoutItem };
 
 function stripComments(raw: string): string {
   const trimmed = raw.trimStart();
@@ -102,10 +149,42 @@ function getIndent(line: string): number {
 
 function unquote(text: string): string {
   const t = text.trim();
-  if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
-    return t.slice(1, -1);
+  const unwrapped =
+    t.length >= 2 &&
+    ((t.startsWith('"') && t.endsWith('"')) ||
+      (t.startsWith("'") && t.endsWith("'")))
+      ? t.slice(1, -1)
+      : t;
+  return unwrapped.replace(/\\n/g, '\n');
+}
+
+function parseWidthDimension(raw: string): number | null {
+  const t = raw.trim().toLowerCase();
+  const charMatch = t.match(/^(\d+(?:\.\d+)?)\s*(?:字|ch|c|em)$/);
+  if (charMatch) {
+    const chars = Number(charMatch[1]);
+    if (!Number.isFinite(chars) || chars <= 0) return null;
+    // Target inner text width for `chars` CJK characters + comfortable card padding
+    return Math.max(52, Math.ceil(chars * 14.5) + 22);
   }
-  return t;
+  const pxMatch = t.match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/);
+  if (pxMatch) {
+    const px = Number(pxMatch[1]);
+    if (!Number.isFinite(px) || px <= 0) return null;
+    return Math.max(48, Math.round(px));
+  }
+  return null;
+}
+
+function parseHeightDimension(raw: string): number | null {
+  const t = raw.trim().toLowerCase();
+  const pxMatch = t.match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/);
+  if (pxMatch) {
+    const px = Number(pxMatch[1]);
+    if (!Number.isFinite(px) || px <= 0) return null;
+    return Math.max(28, Math.round(px));
+  }
+  return null;
 }
 
 function splitComma(text: string): string[] {
@@ -173,27 +252,166 @@ function parseLabelAndModifiers(rawValue: string): {
   return { label: unquote(rest), shape, tone };
 }
 
-function findEdgeArrow(line: string): { index: number; token: ArrowToken } | null {
+function parseGroupHeader(
+  rawHeader: string,
+  fallbackId: string
+): {
+  id: string;
+  explicitId: boolean;
+  title: string;
+  tone: NodeTone;
+  compact: boolean;
+} {
+  let rest = rawHeader.trim();
+  let tone: NodeTone = 'default';
+  let compact = false;
+
+  const modMatch = rest.match(/\(([^()]+)\)\s*$/);
+  if (modMatch) {
+    const tokens = splitComma(modMatch[1]).map((s) => s.toLowerCase());
+    let allKnown = tokens.length > 0;
+    let foundTone: NodeTone | undefined;
+    let foundCompact = false;
+
+    for (const token of tokens) {
+      if (VALID_TONES.has(token as NodeTone)) {
+        foundTone = token as NodeTone;
+      } else if (token === 'compact') {
+        foundCompact = true;
+      } else {
+        allKnown = false;
+        break;
+      }
+    }
+
+    if (allKnown) {
+      if (foundTone) tone = foundTone;
+      compact = foundCompact;
+      rest = rest.slice(0, modMatch.index).trim();
+    }
+  }
+
+  // Optional explicit ID + quoted title: `group ops_zone "运维管理区" (blue, compact):`
+  const namedMatch = rest.match(/^([\w\u4e00-\u9fa5-]+)\s+(?:"([^"]+)"|'([^']+)')$/);
+  if (namedMatch) {
+    return {
+      id: namedMatch[1],
+      explicitId: true,
+      title: namedMatch[2] ?? namedMatch[3] ?? namedMatch[1],
+      tone,
+      compact,
+    };
+  }
+
+  return {
+    id: fallbackId,
+    explicitId: false,
+    title: unquote(rest),
+    tone,
+    compact,
+  };
+}
+
+function isHexColor(token: string): token is `#${string}` {
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(token);
+}
+
+function parseLinkValue(rawValue: string): {
+  label: string;
+  color?: LinkColor;
+  style?: EdgeStyle;
+} {
+  let rest = rawValue.trim();
+  let color: LinkColor | undefined;
+  let style: EdgeStyle | undefined;
+
+  const modMatch = rest.match(/\(([^()]+)\)\s*$/);
+  if (modMatch) {
+    const tokens = splitComma(modMatch[1]).map((s) => s.toLowerCase());
+    let allKnown = tokens.length > 0;
+    let foundColor: LinkColor | undefined;
+    let foundStyle: EdgeStyle | undefined;
+
+    for (const token of tokens) {
+      if (VALID_LINK_COLORS.has(token as NamedLinkColor)) {
+        foundColor = token as NamedLinkColor;
+      } else if (isHexColor(token)) {
+        foundColor = token;
+      } else if (VALID_EDGE_STYLES.has(token as EdgeStyle)) {
+        foundStyle = token as EdgeStyle;
+      } else {
+        allKnown = false;
+        break;
+      }
+    }
+
+    if (allKnown) {
+      color = foundColor;
+      style = foundStyle;
+      rest = rest.slice(0, modMatch.index).trim();
+    }
+  }
+
+  return { label: unquote(rest), color, style };
+}
+
+function findEdgeArrow(line: string): MatchedArrow | null {
   // If a `:` appears before any arrow, it's a declaration/directive (e.g. `id: A -> B`)
   const firstColon = line.indexOf(':');
 
-  let bestIndex = -1;
-  let bestToken: ArrowToken | null = null;
+  let best: MatchedArrow | null = null;
 
+  // 1. Check typed arrow operator (`--[biz]--`, `==[forty]==>`, `-.[mirror].->`, ...)
+  const typedMatch = TYPED_ARROW_RE.exec(line);
+  if (typedMatch && typedMatch.index !== undefined) {
+    const idx = typedMatch.index;
+    if (firstColon === -1 || idx < firstColon) {
+      const arrowStart = Boolean(typedMatch[1]);
+      const leftSeg = typedMatch[2];
+      const linkType = typedMatch[3];
+      const rightSeg = typedMatch[4];
+      const arrowEnd = Boolean(typedMatch[5]);
+
+      let style: EdgeStyle = 'solid';
+      let styleExplicit = false;
+      if (leftSeg.includes('=') || rightSeg.includes('=')) {
+        style = 'thick';
+        styleExplicit = true;
+      } else if (leftSeg.includes('.') || rightSeg.includes('.')) {
+        style = 'dashed';
+        styleExplicit = true;
+      }
+
+      best = {
+        index: idx,
+        length: typedMatch[0].length,
+        style,
+        styleExplicit,
+        linkType,
+        arrowStart,
+        arrowEnd,
+      };
+    }
+  }
+
+  // 2. Check standard untyped arrow operators
   for (const token of ARROW_TOKENS) {
     const idx = line.indexOf(token.op);
     if (idx === -1) continue;
     if (firstColon !== -1 && firstColon < idx) continue;
-    if (bestIndex === -1 || idx < bestIndex) {
-      bestIndex = idx;
-      bestToken = token;
+    if (best === null || idx < best.index) {
+      best = {
+        index: idx,
+        length: token.op.length,
+        style: token.style,
+        styleExplicit: token.style !== 'solid',
+        arrowStart: token.arrowStart,
+        arrowEnd: token.arrowEnd,
+      };
     }
   }
 
-  if (bestIndex !== -1 && bestToken) {
-    return { index: bestIndex, token: bestToken };
-  }
-  return null;
+  return best;
 }
 
 function parseEndpoint(raw: string, lineNum: number): EdgeEndpoint {
@@ -214,11 +432,32 @@ function parseEndpoint(raw: string, lineNum: number): EdgeEndpoint {
   return { nodeId, port };
 }
 
+function parseEndpointGroup(
+  raw: string,
+  lineNum: number
+): { endpoints: EdgeEndpoint[]; isGrouped: boolean } {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) {
+      throw new ParseSyntaxError(lineNum, `干线括号内节点列表不能为空`);
+    }
+    const endpoints = splitComma(inner).map((s) => parseEndpoint(s, lineNum));
+    return { endpoints, isGrouped: true };
+  }
+  const endpoints = splitComma(trimmed).map((s) => parseEndpoint(s, lineNum));
+  return { endpoints, isGrouped: false };
+}
+
 function collectPlacedNodeIds(items: LayoutItem[], out: Set<string>): void {
   for (const item of items) {
     if (item.kind === 'node') {
       out.add(item.nodeId);
-    } else if (item.kind === 'row' || item.kind === 'col' || item.kind === 'group') {
+    } else if (
+      item.kind === 'row' ||
+      item.kind === 'col' ||
+      item.kind === 'group'
+    ) {
       collectPlacedNodeIds(item.items, out);
     }
   }
@@ -226,7 +465,8 @@ function collectPlacedNodeIds(items: LayoutItem[], out: Set<string>): void {
 
 function buildAutoLayoutRows(
   unplacedIds: string[],
-  edges: EdgeSpec[]
+  edges: EdgeSpec[],
+  trunks: TrunkSpec[]
 ): LayoutItem[] {
   if (unplacedIds.length === 0) return [];
   const unplacedSet = new Set(unplacedIds);
@@ -238,12 +478,21 @@ function buildAutoLayoutRows(
     adj.set(id, []);
   }
 
-  for (const edge of edges) {
-    const u = edge.from.nodeId;
-    const v = edge.to.nodeId;
+  const addPair = (u: string, v: string) => {
     if (u !== v && unplacedSet.has(u) && unplacedSet.has(v)) {
       adj.get(u)!.push(v);
       inDegree.set(v, (inDegree.get(v) ?? 0) + 1);
+    }
+  };
+
+  for (const edge of edges) {
+    addPair(edge.from.nodeId, edge.to.nodeId);
+  }
+  for (const trunk of trunks) {
+    for (const src of trunk.from) {
+      for (const dst of trunk.to) {
+        addPair(src.nodeId, dst.nodeId);
+      }
     }
   }
 
@@ -289,16 +538,23 @@ function buildAutoLayoutRows(
 }
 
 export function parseDiagram(source: string): DiagramSpec {
+  const links = new Map<string, LinkSpec>();
   const nodes = new Map<string, NodeSpec>();
+  const explicitNodeIds = new Set<string>();
+  const groupAliases = new Map<string, string>();
   const layout: LayoutItem[] = [];
   const edges: EdgeSpec[] = [];
+  const trunks: TrunkSpec[] = [];
   const warnings: Diagnostic[] = [];
 
   let title: string | undefined;
   let theme: ThemeMode | undefined;
   let showPorts: boolean | undefined;
+  let legend: LegendPosition | undefined;
   let groupCounter = 0;
+  let busCounter = 0;
   let edgeCounter = 0;
+  let trunkCounter = 0;
 
   const ensureNode = (id: string, lineNum?: number): NodeSpec => {
     let existing = nodes.get(id);
@@ -375,11 +631,38 @@ export function parseDiagram(source: string): DiagramSpec {
       if (key === 'ports') {
         if (val.toLowerCase() === 'show' || val.toLowerCase() === 'true') {
           top.node.showPorts = true;
-        } else if (val.toLowerCase() === 'hide' || val.toLowerCase() === 'false') {
+        } else if (
+          val.toLowerCase() === 'hide' ||
+          val.toLowerCase() === 'false'
+        ) {
           top.node.showPorts = false;
         } else {
           throw new ParseSyntaxError(lineNum, `ports 仅支持 show 或 hide`);
         }
+        continue;
+      }
+
+      if (key === 'width' || key === 'w') {
+        const w = parseWidthDimension(val);
+        if (w === null) {
+          throw new ParseSyntaxError(
+            lineNum,
+            `无效的宽度 "${val}"，例如 "width: 4字" 或 "width: 140"`
+          );
+        }
+        top.node.width = w;
+        continue;
+      }
+
+      if (key === 'height' || key === 'h') {
+        const h = parseHeightDimension(val);
+        if (h === null) {
+          throw new ParseSyntaxError(
+            lineNum,
+            `无效的高度 "${val}"，例如 "height: 56"`
+          );
+        }
+        top.node.height = h;
         continue;
       }
 
@@ -390,11 +673,13 @@ export function parseDiagram(source: string): DiagramSpec {
     const targetItems = top.items;
     const isRoot = stack.length === 1;
 
-    // 2. Check edge statement (only when arrow precedes any colon)
+    // 2. Check edge / trunk statement (only when arrow precedes any colon)
     const arrowMatch = findEdgeArrow(content);
     if (arrowMatch) {
       const leftPart = content.slice(0, arrowMatch.index).trim();
-      const afterArrow = content.slice(arrowMatch.index + arrowMatch.token.op.length).trim();
+      const afterArrow = content
+        .slice(arrowMatch.index + arrowMatch.length)
+        .trim();
 
       let rightPart = afterArrow;
       let label: string | undefined;
@@ -404,33 +689,71 @@ export function parseDiagram(source: string): DiagramSpec {
         label = unquote(afterArrow.slice(labelColon + 1));
       }
 
-      const sources = splitComma(leftPart).map((s) => parseEndpoint(s, lineNum));
-      const targets = splitComma(rightPart).map((s) => parseEndpoint(s, lineNum));
+      const leftGroup = parseEndpointGroup(leftPart, lineNum);
+      const rightGroup = parseEndpointGroup(rightPart, lineNum);
 
-      if (sources.length === 0 || targets.length === 0) {
+      if (
+        leftGroup.endpoints.length === 0 ||
+        rightGroup.endpoints.length === 0
+      ) {
         throw new ParseSyntaxError(lineNum, `连线缺少起点或终点`);
       }
 
-      for (const src of sources) {
-        ensureNode(src.nodeId, lineNum);
-        for (const dst of targets) {
-          ensureNode(dst.nodeId, lineNum);
-          edges.push({
-            id: `e_${++edgeCounter}`,
-            from: src,
-            to: dst,
-            style: arrowMatch.token.style,
-            arrowStart: arrowMatch.token.arrowStart,
-            arrowEnd: arrowMatch.token.arrowEnd,
-            label: label || undefined,
-            line: lineNum,
-          });
+      for (const ep of leftGroup.endpoints) ensureNode(ep.nodeId, lineNum);
+      for (const ep of rightGroup.endpoints) ensureNode(ep.nodeId, lineNum);
+
+      if (leftGroup.isGrouped || rightGroup.isGrouped) {
+        trunks.push({
+          id: `t_${++trunkCounter}`,
+          from: leftGroup.endpoints,
+          to: rightGroup.endpoints,
+          style: arrowMatch.style,
+          styleExplicit: arrowMatch.styleExplicit,
+          linkType: arrowMatch.linkType,
+          arrowStart: arrowMatch.arrowStart,
+          arrowEnd: arrowMatch.arrowEnd,
+          label: label || undefined,
+          line: lineNum,
+        });
+      } else {
+        for (const src of leftGroup.endpoints) {
+          for (const dst of rightGroup.endpoints) {
+            edges.push({
+              id: `e_${++edgeCounter}`,
+              from: src,
+              to: dst,
+              style: arrowMatch.style,
+              styleExplicit: arrowMatch.styleExplicit,
+              linkType: arrowMatch.linkType,
+              arrowStart: arrowMatch.arrowStart,
+              arrowEnd: arrowMatch.arrowEnd,
+              label: label || undefined,
+              line: lineNum,
+            });
+          }
         }
       }
       continue;
     }
 
-    // 3. Check container keywords: row / col / group
+    // 3. Check container & layout keywords: row / col / bus / group / link
+    const linkMatch = isRoot
+      ? content.match(/^link\s+([\w\u4e00-\u9fa5-]+)\s*:\s*(.*)$/i)
+      : null;
+    if (linkMatch) {
+      const id = linkMatch[1].trim();
+      const rawVal = linkMatch[2].trim();
+      const parsed = parseLinkValue(rawVal);
+      links.set(id, {
+        id,
+        label: parsed.label || id,
+        color: parsed.color ?? 'default',
+        style: parsed.style ?? 'solid',
+        line: lineNum,
+      });
+      continue;
+    }
+
     const rowMatch = content.match(/^row\s*:(.*)$/i);
     if (rowMatch) {
       const rest = rowMatch[1].trim();
@@ -442,6 +765,7 @@ export function parseDiagram(source: string): DiagramSpec {
             rowItem.items.push({ kind: 'spacer' });
           } else {
             ensureNode(token, lineNum);
+            explicitNodeIds.add(token);
             rowItem.items.push({ kind: 'node', nodeId: token });
           }
         }
@@ -462,6 +786,7 @@ export function parseDiagram(source: string): DiagramSpec {
             colItem.items.push({ kind: 'spacer' });
           } else {
             ensureNode(token, lineNum);
+            explicitNodeIds.add(token);
             colItem.items.push({ kind: 'node', nodeId: token });
           }
         }
@@ -471,18 +796,59 @@ export function parseDiagram(source: string): DiagramSpec {
       continue;
     }
 
+    const busMatch = content.match(/^bus\s*:(.*)$/i);
+    if (busMatch) {
+      const lanes = splitComma(busMatch[1]);
+      if (lanes.length === 0) {
+        throw new ParseSyntaxError(
+          lineNum,
+          `bus 总线至少需要指定一个轨道名称，例如 "bus: mgmt, biz, pub"`
+        );
+      }
+      targetItems.push({
+        kind: 'bus',
+        id: `b_${++busCounter}`,
+        lanes,
+      });
+      continue;
+    }
+
+    const gridMatch = top.group ? content.match(/^grid\s*:(.*)$/i) : null;
+    if (gridMatch && top.group) {
+      const val = gridMatch[1].trim();
+      if (!val || val.toLowerCase() === 'auto') {
+        top.group.grid = { auto: true };
+      } else {
+        const cellW = parseWidthDimension(val);
+        if (cellW === null) {
+          throw new ParseSyntaxError(
+            lineNum,
+            `无效的 grid 宽度 "${val}"，例如 "grid: 4字"、"grid: 90" 或 "grid: auto"`
+          );
+        }
+        top.group.grid = { cellWidth: cellW };
+      }
+      continue;
+    }
+
     const groupMatch = content.match(/^group\s+(.+?)\s*:\s*$/i);
     if (groupMatch) {
-      const parsed = parseLabelAndModifiers(groupMatch[1]);
-      const groupItem: LayoutItem = {
+      const fallbackId = `g_${++groupCounter}`;
+      const parsed = parseGroupHeader(groupMatch[1], fallbackId);
+      const groupItem: GroupLayoutItem = {
         kind: 'group',
-        id: `g_${++groupCounter}`,
-        title: parsed.label,
-        tone: parsed.tone ?? 'default',
+        id: parsed.id,
+        title: parsed.title,
+        tone: parsed.tone,
+        compact: parsed.compact || undefined,
         items: [],
       };
+      groupAliases.set(parsed.id, parsed.id);
+      if (/^[\w\u4e00-\u9fa5-]+$/.test(parsed.title) && !groupAliases.has(parsed.title)) {
+        groupAliases.set(parsed.title, parsed.id);
+      }
       targetItems.push(groupItem);
-      stack.push({ indent, kind: 'container', items: groupItem.items });
+      stack.push({ indent, kind: 'container', items: groupItem.items, group: groupItem });
       continue;
     }
 
@@ -501,7 +867,10 @@ export function parseDiagram(source: string): DiagramSpec {
         if (lower === 'light' || lower === 'dark') {
           theme = lower;
         } else {
-          warnings.push({ line: lineNum, message: `未知主题 "${val}"，仅支持 light / dark` });
+          warnings.push({
+            line: lineNum,
+            message: `未知主题 "${val}"，仅支持 light / dark`,
+          });
         }
         continue;
       }
@@ -511,12 +880,27 @@ export function parseDiagram(source: string): DiagramSpec {
         else if (lower === 'hide' || lower === 'false') showPorts = false;
         continue;
       }
+      if (isRoot && key.toLowerCase() === 'legend') {
+        const lower = val.toLowerCase();
+        if (lower === 'none' || lower === 'false' || lower === 'off') {
+          legend = 'hide';
+        } else if (VALID_LEGEND_POSITIONS.has(lower as LegendPosition)) {
+          legend = lower as LegendPosition;
+        } else {
+          warnings.push({
+            line: lineNum,
+            message: `未知图例位置 "${val}"，可选：auto, top-left, top-right, bottom-left, bottom-right, hide`,
+          });
+        }
+        continue;
+      }
 
       if (!/^[\w\u4e00-\u9fa5-]+$/.test(key)) {
         throw new ParseSyntaxError(lineNum, `无效的节点 ID "${key}"`);
       }
 
       const node = ensureNode(key, lineNum);
+      explicitNodeIds.add(key);
       if (val.length > 0) {
         const parsed = parseLabelAndModifiers(val);
         if (parsed.label) node.label = parsed.label;
@@ -540,6 +924,7 @@ export function parseDiagram(source: string): DiagramSpec {
             targetItems.push({ kind: 'spacer' });
           } else {
             ensureNode(token, lineNum);
+            explicitNodeIds.add(token);
             targetItems.push({ kind: 'node', nodeId: token });
           }
         }
@@ -550,21 +935,75 @@ export function parseDiagram(source: string): DiagramSpec {
     throw new ParseSyntaxError(lineNum, `无法识别的语句 "${content}"`);
   }
 
+  // Resolve edge/trunk endpoints that target a group (by explicit ID or title alias)
+  // and remove auto-created ghost nodes that were actually group references.
+  const remapEndpoint = (ep: EdgeEndpoint): void => {
+    if (explicitNodeIds.has(ep.nodeId)) return;
+    const gid = groupAliases.get(ep.nodeId);
+    if (gid) {
+      nodes.delete(ep.nodeId);
+      ep.nodeId = gid;
+    }
+  };
+  for (const edge of edges) {
+    remapEndpoint(edge.from);
+    remapEndpoint(edge.to);
+  }
+  for (const trunk of trunks) {
+    for (const ep of trunk.from) remapEndpoint(ep);
+    for (const ep of trunk.to) remapEndpoint(ep);
+  }
+
+  // Post-pass: resolve inherited style from `link` definitions (order-independent)
+  for (const edge of edges) {
+    if (edge.linkType) {
+      const linkDef = links.get(edge.linkType);
+      if (linkDef) {
+        if (!edge.styleExplicit) {
+          edge.style = linkDef.style;
+        }
+      } else {
+        warnings.push({
+          line: edge.line,
+          message: `未声明的连线类型 "${edge.linkType}"，将使用默认样式`,
+        });
+      }
+    }
+  }
+  for (const trunk of trunks) {
+    if (trunk.linkType) {
+      const linkDef = links.get(trunk.linkType);
+      if (linkDef) {
+        if (!trunk.styleExplicit) {
+          trunk.style = linkDef.style;
+        }
+      } else {
+        warnings.push({
+          line: trunk.line,
+          message: `未声明的连线类型 "${trunk.linkType}"，将使用默认样式`,
+        });
+      }
+    }
+  }
+
   // Auto-place any nodes not explicitly referenced inside layout blocks
   const placed = new Set<string>();
   collectPlacedNodeIds(layout, placed);
   const unplaced = Array.from(nodes.keys()).filter((id) => !placed.has(id));
   if (unplaced.length > 0) {
-    layout.push(...buildAutoLayoutRows(unplaced, edges));
+    layout.push(...buildAutoLayoutRows(unplaced, edges, trunks));
   }
 
   return {
     title,
     theme,
     showPorts,
+    legend,
+    links,
     nodes,
     layout,
     edges,
+    trunks,
     warnings,
   };
 }

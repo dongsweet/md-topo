@@ -129,10 +129,22 @@ core.eth3 ==> stor.top : 25G
   },
   {
     id: 'fuzhou-cloud',
-    name: '政务云拓扑（精简实战）',
+    name: '政务云拓扑（多平面并线版）',
     mode: 'dsl',
-    content: `# 基于《抚州政务云（曙光）平台网络拓扑图》提炼的三区+运维中心架构版
-title: 抚州政务云（曙光）平台网络拓扑（核心架构版）
+    content: `# 《抚州政务云（曙光）平台网络拓扑图》—— 多平面彩色总线 + 平行轨道实战
+title: 抚州政务云（曙光）平台网络拓扑
+legend: top-left
+
+# === 网络平面与带宽线型定义（自动生成左上角图例） ===
+link forty_g: 40/100GE 骨干 (brown, thick)
+link ten_g:   10GE 互联 (amber)
+link mirror:  镜像/隧道 (amber, dashed)
+link mgmt:    平台管理网络 10GE (black)
+link biz:     业务网络 10GE (orange)
+link pub:     存储Public网络 25GE (green)
+link cluster: 存储CLUSTER网络 25GE (red)
+link smgmt:   存储管理网络 10GE (blue)
+link ipmi:    IPMI网络 GE (cyan)
 
 # --- 政务外网区节点 ---
 gov_net: 政务外网 (cloud, blue)
@@ -142,20 +154,40 @@ fw_gov2: 天融信防火墙 (amber)
 vpn_gov: VPN (slate)
 core_gov: 政务核心交换 (blue)
   top: u1, u2
-  bottom: d1, d2, d3
+  bottom: d1, d2, d3, d4
 audit_gov: 网络审计 (slate)
-sw_stor1: 存储交换机
-sw_biz1: 业务交换机
-sw_mgmt1: 管理/IPMI交换
-stor_gov: 存储节点 (cylinder, green)
-calc_gov: 计算/数据库节点
-ctrl_gov: 控制/备份节点
 
-# --- 跨区安全与运维管理区 ---
+sw_cls1: 存储Cluster交换
+sw_pub1: 存储Public交换
+sw_biz1: 业务交换机
+sw_sm1: 存储管理交换
+sw_mgmt1: 平台管理交换
+sw_ipmi1: 带外管理交换
+
+sec_gov: 安全资源池 (slate)
+stor_gov: 存储节点 (cylinder, green)
+calc_gov: 计算节点
+db_gov: 数据库 (cylinder, blue)
+bak_gov: 备份节点
+ctrl_gov: 控制节点
+
+# --- 跨区监测与运维管理区 ---
 gap: 跨区网闸 (red)
-sensor: 态势感知/流控 (amber)
-sec_pool: 堡垒机/EDR/漏扫/日志 (slate)
-ops_acc: 运维接入/防火墙 (amber)
+sensor: 态势感知 (amber)
+flow: 流量传感器 / MAIPU流控 (amber)
+
+ztna: 零信任综合网关
+otp: OTP Server
+bastion: 堡垒机
+vuln: 漏洞扫描
+edr: EDR终端防护
+soc: 态势感知系统
+ops_term: 运维终端
+monitor: 监控服务器
+log_audit: 日志审计
+
+ops_acc: 运维管理区接入 (slate)
+ops_fw_mid: 运维管理区防火墙 (amber)
 sdwan_fz: 国密SD-WAN网关 (purple)
 
 # --- 互联网区节点 ---
@@ -164,13 +196,20 @@ fw_inet: 山石防火墙(HA) (amber)
 waf: WAF(HA) (red)
 audit_inet: 网络审计 (slate)
 core_inet: 互联网核心交换 (green)
-  bottom: d1, d2, d3
-sw_mgmt2: 管理/IPMI交换
+  bottom: d1, d2, d3, d4
+
+sw_ipmi2: 带外管理交换
+sw_mgmt2: 平台管理交换
+sw_sm2: 存储管理交换
 sw_biz2: 业务交换机
-sw_stor2: 存储交换机
-ctrl_inet: 控制/备份节点
+sw_pub2: 存储Public交换
+sw_cls2: 存储Cluster交换
+
+ctrl_inet: 控制节点
+bak_inet: 备份节点
 calc_inet: 计算节点
 stor_inet: 存储节点 (cylinder, green)
+sec_inet: 安全资源池 (slate)
 
 # --- 统一运维中心 ---
 ops_out: 出口交换机(万兆) (purple)
@@ -187,14 +226,24 @@ row:
     row: gov_net
     row: fw_gov1, fw_gov2
     row: vpn_gov, core_gov, audit_gov
-    row: sw_stor1, sw_biz1, sw_mgmt1
-    row: stor_gov, calc_gov, ctrl_gov
+    row: sw_cls1, sw_pub1, sw_biz1, sw_sm1, sw_mgmt1, sw_ipmi1
+    bus: mgmt, biz, pub, cluster, smgmt, ipmi
+    row: sec_gov, stor_gov, calc_gov, db_gov, bak_gov, ctrl_gov
 
-  group 跨区互联与运维管理区 (amber):
-    row: gap
-    row: sensor
-    row: sec_pool
+  col:
+    group 跨区监测区 (amber):
+      row: gap
+      row: sensor
+      row: flow
+
+    group ops_zone "运维管理区" (blue):
+      grid: 4字
+      row: ztna, otp, bastion
+      row: vuln, edr, soc
+      row: ops_term, monitor, log_audit
+
     row: ops_acc
+    row: ops_fw_mid
     row: sdwan_fz
 
   group 互联网区 (green):
@@ -202,8 +251,9 @@ row:
     row: fw_inet
     row: waf
     row: audit_inet, core_inet
-    row: sw_mgmt2, sw_biz2, sw_stor2
-    row: ctrl_inet, calc_inet, stor_inet
+    row: sw_ipmi2, sw_mgmt2, sw_sm2, sw_biz2, sw_pub2, sw_cls2
+    bus: mgmt, biz, pub, cluster, smgmt, ipmi
+    row: ctrl_inet, bak_inet, calc_inet, stor_inet, sec_inet
 
 group 统一运维中心 (purple):
   row: ops_out
@@ -211,46 +261,60 @@ group 统一运维中心 (purple):
   row: ops_biz
   row: ops_ctrl, ops_calc, ops_xstor
 
-# === 连线 ===
-# 政务外网纵向链路
-gov_net.l1 ==> fw_gov1.top : 10GE
-gov_net.l2 ==> fw_gov2.top : 10GE
-fw_gov1.bottom -> core_gov.u1
-fw_gov2.bottom -> core_gov.u2
-vpn_gov.right -- core_gov.left
-core_gov.right -.-> audit_gov.left : 镜像
-core_gov.d1 ==> sw_stor1.top : 40GE
-core_gov.d2 ==> sw_biz1.top : 40GE
-core_gov.d3 -> sw_mgmt1.top : 10GE
-sw_stor1 -> stor_gov
-sw_biz1 -> calc_gov
-sw_mgmt1 -> ctrl_gov
+# === 上层骨干链路 ===
+gov_net.l1 ==[ten_g]==> fw_gov1.top
+gov_net.l2 ==[ten_g]==> fw_gov2.top
+fw_gov1.bottom -[ten_g]-> core_gov.u1
+fw_gov2.bottom -[ten_g]-> core_gov.u2
+vpn_gov.right --[ten_g]-- core_gov.left
+core_gov.right -.[mirror].-> audit_gov.left : 镜像
+core_gov.d1 ==[forty_g]==> sw_cls1.top
+core_gov.d2 ==[forty_g]==> sw_pub1.top
+core_gov.d3 ==[forty_g]==> sw_biz1.top
+core_gov.d4 -[ten_g]-> sw_mgmt1.top
 
-# 互联网纵向链路
-inet.bottom ==> fw_inet.top : 10GE
-fw_inet.bottom ==> waf.top : 10GE
-waf.bottom ==> core_inet.top : 10GE
-core_inet.left -.-> audit_inet.right : 镜像
-core_inet.d1 -> sw_mgmt2.top : 10GE
-core_inet.d2 ==> sw_biz2.top : 40GE
-core_inet.d3 ==> sw_stor2.top : 40GE
-sw_mgmt2 -> ctrl_inet
-sw_biz2 -> calc_inet
-sw_stor2 -> stor_inet
+inet.bottom ==[ten_g]==> fw_inet.top
+fw_inet.bottom ==[ten_g]==> waf.top
+waf.bottom ==[ten_g]==> core_inet.top
+core_inet.left -.[mirror].-> audit_inet.right : 镜像
+core_inet.d1 -[ten_g]-> sw_mgmt2.top
+core_inet.d2 ==[forty_g]==> sw_biz2.top
+core_inet.d3 ==[forty_g]==> sw_pub2.top
+core_inet.d4 ==[forty_g]==> sw_cls2.top
 
-# 跨区与运维管理互联
-core_gov.top -.-> gap.left : 跨区交换
-gap.right -.-> core_inet.top
-sensor.bottom -> sec_pool.top
-sec_pool.bottom -> ops_acc.top
-ops_acc.bottom -> sdwan_fz.top
+# === 政务外网区：6 条彩色平面平行总线并线 ===
+sw_mgmt1 --[mgmt]--    (stor_gov, calc_gov, db_gov, bak_gov, ctrl_gov)
+sw_biz1  --[biz]--     (sec_gov, calc_gov, db_gov, ctrl_gov)
+sw_pub1  --[pub]--     (stor_gov, calc_gov, db_gov, bak_gov, ctrl_gov)
+sw_cls1  --[cluster]-- stor_gov
+sw_sm1   --[smgmt]--   (stor_gov, bak_gov)
+sw_ipmi1 --[ipmi]--    (sec_gov, stor_gov, calc_gov, db_gov, bak_gov, ctrl_gov)
 
-# SD-WAN 国密隧道接入统一运维中心
-sdwan_fz.bottom -.-> ops_out.top : SD-WAN国密隧道
-ops_out.bottom -> sdwan_hq.top
-sdwan_hq.left -> ops_fw.right
-ops_fw.bottom -> ops_biz.top
-ops_biz.bottom -> ops_ctrl.top, ops_calc.top, ops_xstor.top
+# === 互联网区：复用同一套 link 线型，天然隔离 ===
+sw_mgmt2 --[mgmt]--    (ctrl_inet, bak_inet, calc_inet, stor_inet)
+sw_biz2  --[biz]--     (ctrl_inet, calc_inet, sec_inet)
+sw_pub2  --[pub]--     (ctrl_inet, bak_inet, calc_inet, stor_inet)
+sw_cls2  --[cluster]-- stor_inet
+sw_sm2   --[smgmt]--   (bak_inet, stor_inet)
+sw_ipmi2 --[ipmi]--    (ctrl_inet, bak_inet, calc_inet, stor_inet, sec_inet)
+
+# === 跨区监测（与下方运维管理区独立断开） ===
+core_gov.top -.[mirror].-> gap.left : 跨区交换
+gap.right -.[mirror].-> core_inet.top
+gap.bottom -[ten_g]-> sensor.top
+sensor.bottom -[ten_g]-> flow.top
+
+# === 运维管理区（分组框底边直接引线接入） ===
+ops_zone.bottom -[ten_g]-> ops_acc.top
+ops_acc.bottom -[ten_g]-> ops_fw_mid.top
+ops_fw_mid.bottom -[ten_g]-> sdwan_fz.top
+
+# === SD-WAN 国密隧道接入统一运维中心 ===
+sdwan_fz.bottom -.[mirror].-> ops_out.top : SD-WAN国密隧道
+ops_out.bottom -[ten_g]-> sdwan_hq.top
+sdwan_hq.left -[ten_g]-> ops_fw.right
+ops_fw.bottom -[ten_g]-> ops_biz.top
+ops_biz.bottom -[biz]-> (ops_ctrl, ops_calc, ops_xstor)
 `,
   },
   {

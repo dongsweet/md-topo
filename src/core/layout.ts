@@ -2,17 +2,33 @@ import {
   DiagramSpec,
   LayoutItem,
   LayoutResult,
+  LegendPosition,
   NodeSpec,
+  PlacedBus,
+  PlacedBusLane,
   PlacedGroup,
+  PlacedLegend,
   PlacedNode,
   PlacedPort,
   PortSide,
   RenderOptions,
+  RoutedEdge,
+  RoutedTrunk,
+  TrunkSpec,
 } from './types';
-import { routeEdges } from './router';
+import { routeDiagram } from './router';
 
 const ROW_GAP = 72;
 const COL_GAP = 84;
+const DENSE_ROW_COL_GAP = 40;
+const COMPACT_ROW_GAP = 16;
+const COMPACT_COL_GAP = 16;
+const COMPACT_GROUP_PAD_TOP = 42;
+const COMPACT_GROUP_PAD_X = 20;
+const COMPACT_GROUP_PAD_BOTTOM = 18;
+const BUS_LANE_GAP = 14;
+const BUS_MARGIN_Y = 20;
+const BUS_INNER_PAD = 6;
 const GROUP_PAD_TOP = 50;
 const GROUP_PAD_X = 34;
 const GROUP_PAD_BOTTOM = 28;
@@ -24,6 +40,29 @@ const DEFAULT_SPACER_H = 48;
 interface Size {
   width: number;
   height: number;
+}
+
+interface NodeTextLayout {
+  lines: string[];
+  fontSize: number;
+  maxTextW?: number;
+  naturalWidth: number;
+  naturalHeight: number;
+}
+
+interface NodeMetrics {
+  width: number;
+  height: number;
+  lines: string[];
+  fontSize: number;
+  maxTextW?: number;
+}
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export function estimateTextWidth(text: string, fontSize = 14): number {
@@ -47,8 +86,292 @@ export function estimateTextWidth(text: string, fontSize = 14): number {
   return Math.ceil(width);
 }
 
-function measureNode(node: NodeSpec): Size {
-  const textW = estimateTextWidth(node.label, 14);
+function countImplicitConnections(spec: DiagramSpec): Map<string, number> {
+  const counts = new Map<string, number>();
+  const bump = (nodeId: string, port?: string) => {
+    if (port && !['top', 'bottom', 'left', 'right', 't', 'b', 'l', 'r'].includes(port.toLowerCase())) {
+      return;
+    }
+    counts.set(nodeId, (counts.get(nodeId) ?? 0) + 1);
+  };
+  for (const e of spec.edges) {
+    bump(e.from.nodeId, e.from.port);
+    bump(e.to.nodeId, e.to.port);
+  }
+  for (const t of spec.trunks) {
+    for (const ep of t.from) bump(ep.nodeId, ep.port);
+    for (const ep of t.to) bump(ep.nodeId, ep.port);
+  }
+  return counts;
+}
+
+function isCjkChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3000 && code <= 0x303f) ||
+    (code >= 0xff00 && code <= 0xffef)
+  );
+}
+
+interface TextAtom {
+  text: string;
+  isSpace: boolean;
+  isAscii: boolean;
+  isSep: boolean;
+}
+
+function tokenizeForWrap(text: string): TextAtom[] {
+  const atoms: TextAtom[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/\s/.test(ch)) {
+      while (i < text.length && /\s/.test(text[i])) i++;
+      atoms.push({ text: ' ', isSpace: true, isAscii: false, isSep: true });
+    } else if (/[A-Za-z0-9._+]/.test(ch)) {
+      let j = i;
+      while (j < text.length && /[A-Za-z0-9._+]/.test(text[j])) j++;
+      atoms.push({
+        text: text.slice(i, j),
+        isSpace: false,
+        isAscii: true,
+        isSep: false,
+      });
+      i = j;
+    } else if (/[/\-、，,·]/.test(ch)) {
+      atoms.push({ text: ch, isSpace: false, isAscii: false, isSep: true });
+      i++;
+    } else {
+      atoms.push({
+        text: ch,
+        isSpace: false,
+        isAscii: !isCjkChar(ch),
+        isSep: false,
+      });
+      i++;
+    }
+  }
+  return atoms;
+}
+
+function wrapBalancedLines(
+  text: string,
+  maxW: number,
+  fontSize: number
+): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [''];
+  if (estimateTextWidth(trimmed, fontSize) <= maxW) return [trimmed];
+
+  const atoms = tokenizeForWrap(trimmed);
+  const n = atoms.length;
+  if (n <= 1) return [trimmed];
+
+  const sliceText = (l: number, r: number): string => {
+    let s = '';
+    for (let i = l; i < r; i++) s += atoms[i].text;
+    return s.trim();
+  };
+
+  // 1. Greedy pass to find minimal feasible number of lines K
+  let minLines = 1;
+  let lineStart = 0;
+  for (let i = 0; i < n; i++) {
+    const candidate = sliceText(lineStart, i + 1);
+    if (i > lineStart && estimateTextWidth(candidate, fontSize) > maxW) {
+      minLines += 1;
+      lineStart = atoms[i].isSpace ? i + 1 : i;
+    }
+  }
+  const K = Math.max(2, minLines);
+
+  if (n > 60) {
+    const out: string[] = [];
+    let sIdx = 0;
+    for (let i = 0; i < n; i++) {
+      const cand = sliceText(sIdx, i + 1);
+      if (i > sIdx && estimateTextWidth(cand, fontSize) > maxW) {
+        out.push(sliceText(sIdx, i));
+        sIdx = atoms[i].isSpace ? i + 1 : i;
+      }
+    }
+    if (sIdx < n) {
+      const tail = sliceText(sIdx, n);
+      if (tail) out.push(tail);
+    }
+    return out.length > 0 ? out : [trimmed];
+  }
+
+  // 2. Exact balanced DP over K lines with semantic boundary bonuses
+  const totalW = estimateTextWidth(trimmed, fontSize);
+  const idealW = totalW / K;
+
+  const dp: number[][] = Array.from({ length: K + 1 }, () =>
+    new Array<number>(n + 1).fill(Infinity)
+  );
+  const prevCut: number[][] = Array.from({ length: K + 1 }, () =>
+    new Array<number>(n + 1).fill(-1)
+  );
+  dp[0][0] = 0;
+
+  const breakBonus = (cutIdx: number): number => {
+    if (cutIdx <= 0 || cutIdx >= n) return 0;
+    const left = atoms[cutIdx - 1];
+    const right = atoms[cutIdx];
+    if (left.isSpace || right.isSpace) return -450;
+    if (left.isSep) return -320;
+    if (left.isAscii !== right.isAscii) return -380; // e.g. `EDR` | `终端防护`
+    return 0;
+  };
+
+  for (let k = 1; k <= K; k++) {
+    for (let j = k; j <= n; j++) {
+      for (let i = k - 1; i < j; i++) {
+        if (!Number.isFinite(dp[k - 1][i])) continue;
+        const lineStr = sliceText(i, j);
+        if (!lineStr) continue;
+        const w = estimateTextWidth(lineStr, fontSize);
+        const tokenCount = j - i;
+        const overflow =
+          w > maxW + 1 && tokenCount > 1 ? 100000 + (w - maxW) * 500 : 0;
+        const diff = w - idealW;
+        const pyramidBias = k === 1 && w > idealW ? 12 : 0;
+        const cost =
+          dp[k - 1][i] +
+          diff * diff +
+          overflow +
+          pyramidBias +
+          (k < K ? breakBonus(j) : 0);
+        if (cost < dp[k][j]) {
+          dp[k][j] = cost;
+          prevCut[k][j] = i;
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(dp[K][n])) {
+    return [trimmed];
+  }
+
+  const lines: string[] = [];
+  let cur = n;
+  for (let k = K; k >= 1; k--) {
+    const start = prevCut[k][cur];
+    const seg = sliceText(start, cur);
+    if (seg) lines.push(seg);
+    cur = start;
+  }
+  lines.reverse();
+  return lines.length > 0 ? lines : [trimmed];
+}
+
+function layoutNodeText(
+  label: string,
+  fixedWidth: number | undefined,
+  compact: boolean
+): NodeTextLayout {
+  const paragraphs = label.split('\n');
+
+  if (fixedWidth === undefined) {
+    const fontSize = 14;
+    const maxLineW = Math.max(
+      0,
+      ...paragraphs.map((p) => estimateTextWidth(p, fontSize))
+    );
+    const padX = compact ? 24 : 38;
+    const minW = compact ? 94 : 118;
+    const naturalHeight =
+      paragraphs.length === 1
+        ? compact
+          ? 38
+          : 48
+        : paragraphs.length * 18 + 18;
+    return {
+      lines: paragraphs,
+      fontSize,
+      naturalWidth: Math.max(minW, maxLineW + padX),
+      naturalHeight,
+    };
+  }
+
+  const maxTextW = Math.max(32, fixedWidth - 16);
+
+  if (paragraphs.length === 1) {
+    const single = paragraphs[0];
+    const w14 = estimateTextWidth(single, 14);
+    if (w14 <= maxTextW) {
+      return {
+        lines: [single],
+        fontSize: 14,
+        maxTextW,
+        naturalWidth: fixedWidth,
+        naturalHeight: 38,
+      };
+    }
+    if (w14 <= maxTextW * 1.18) {
+      const fs = estimateTextWidth(single, 12) <= maxTextW ? 12 : 11.5;
+      return {
+        lines: [single],
+        fontSize: fs,
+        maxTextW,
+        naturalWidth: fixedWidth,
+        naturalHeight: 38,
+      };
+    }
+    const lines = wrapBalancedLines(single, maxTextW, 12);
+    return {
+      lines,
+      fontSize: 12,
+      maxTextW,
+      naturalWidth: fixedWidth,
+      naturalHeight: Math.max(38, lines.length * 15 + 14),
+    };
+  }
+
+  const lines: string[] = [];
+  for (const p of paragraphs) {
+    lines.push(...wrapBalancedLines(p, maxTextW, 12));
+  }
+  return {
+    lines,
+    fontSize: 12,
+    maxTextW,
+    naturalWidth: fixedWidth,
+    naturalHeight: Math.max(38, lines.length * 15 + 14),
+  };
+}
+
+function collectCompactNodes(
+  items: LayoutItem[],
+  inCompact: boolean,
+  out: Set<string>
+): void {
+  for (const item of items) {
+    if (item.kind === 'node') {
+      if (inCompact) out.add(item.nodeId);
+    } else if (item.kind === 'group') {
+      collectCompactNodes(
+        item.items,
+        inCompact || Boolean(item.compact || item.grid),
+        out
+      );
+    } else if (item.kind === 'row' || item.kind === 'col') {
+      collectCompactNodes(item.items, inCompact, out);
+    }
+  }
+}
+
+function measureNode(
+  node: NodeSpec,
+  implicitCount: number,
+  compact = false,
+  overrideWidth?: number
+): NodeMetrics {
+  const explicitFixedW = node.width ?? overrideWidth;
+  const textLayout = layoutNodeText(node.label, explicitFixedW, compact);
+
   const topPorts = node.ports.top.length;
   const bottomPorts = node.ports.bottom.length;
   const leftPorts = node.ports.left.length;
@@ -65,40 +388,83 @@ function measureNode(node: NodeSpec): Size {
   const hPortSlot = Math.max(54, longestHPortLabel + 24);
   const minPortWidth = maxHPorts > 0 ? maxHPorts * hPortSlot + 36 : 0;
   const minPortHeight = maxVPorts > 0 ? maxVPorts * 34 + 28 : 0;
+  const minImplicitWidth =
+    explicitFixedW === undefined && implicitCount >= 5
+      ? Math.min(184, implicitCount * 16 + 24)
+      : 0;
 
-  let width = Math.max(118, textW + 38, minPortWidth);
-  let height = Math.max(48, 22 + 24, minPortHeight);
+  let width = Math.max(textLayout.naturalWidth, minPortWidth, minImplicitWidth);
+  let height = Math.max(textLayout.naturalHeight, minPortHeight);
 
-  switch (node.shape) {
-    case 'pill':
-      width = Math.max(122, textW + 48, minPortWidth);
-      height = Math.max(44, minPortHeight);
-      break;
-    case 'diamond':
-      // Sleek, crisp diamond without Mermaid's bloated bounding box
-      width = Math.max(138, Math.ceil(textW * 1.32) + 54, minPortWidth);
-      height = Math.max(66, Math.ceil(Math.min(92, width * 0.44)), minPortHeight);
-      break;
-    case 'cylinder':
-      width = Math.max(128, textW + 40, minPortWidth);
-      height = Math.max(60, minPortHeight + 12);
-      break;
-    case 'cloud':
-      width = Math.max(140, textW + 56, minPortWidth);
-      height = Math.max(58, minPortHeight + 8);
-      break;
-    case 'rect':
-    default: {
-      const extraTop = topPorts > 0 ? 15 : 0;
-      const extraBottom = bottomPorts > 0 ? 15 : 0;
-      const extraSideW = (leftPorts > 0 ? 34 : 0) + (rightPorts > 0 ? 34 : 0);
-      width = Math.max(width, textW + 40 + extraSideW, minPortWidth);
-      height = Math.max(height, 48 + extraTop + extraBottom, minPortHeight);
-      break;
+  if (explicitFixedW === undefined) {
+    const maxLineW = Math.max(
+      0,
+      ...textLayout.lines.map((l) => estimateTextWidth(l, textLayout.fontSize))
+    );
+    switch (node.shape) {
+      case 'pill':
+        width = Math.max(
+          compact ? 100 : 122,
+          maxLineW + (compact ? 30 : 48),
+          minPortWidth,
+          minImplicitWidth
+        );
+        height = Math.max(textLayout.naturalHeight, compact ? 36 : 44, minPortHeight);
+        break;
+      case 'diamond':
+        width = Math.max(138, Math.ceil(maxLineW * 1.32) + 54, minPortWidth);
+        height = Math.max(66, Math.ceil(Math.min(92, width * 0.44)), minPortHeight);
+        break;
+      case 'cylinder':
+        width = Math.max(
+          compact ? 104 : 128,
+          maxLineW + (compact ? 26 : 40),
+          minPortWidth,
+          minImplicitWidth
+        );
+        height = Math.max(textLayout.naturalHeight + 10, compact ? 50 : 60, minPortHeight + 12);
+        break;
+      case 'cloud':
+        width = Math.max(140, maxLineW + 56, minPortWidth, minImplicitWidth);
+        height = Math.max(textLayout.naturalHeight + 8, 58, minPortHeight + 8);
+        break;
+      case 'rect':
+      default: {
+        const extraTop = topPorts > 0 ? 15 : 0;
+        const extraBottom = bottomPorts > 0 ? 15 : 0;
+        const extraSideW = (leftPorts > 0 ? 34 : 0) + (rightPorts > 0 ? 34 : 0);
+        width = Math.max(
+          width,
+          maxLineW + (compact ? 24 : 40) + extraSideW,
+          minPortWidth,
+          minImplicitWidth
+        );
+        height = Math.max(
+          height,
+          textLayout.naturalHeight + extraTop + extraBottom,
+          minPortHeight
+        );
+        break;
+      }
     }
+  } else {
+    const extraTop = topPorts > 0 ? 15 : 0;
+    const extraBottom = bottomPorts > 0 ? 15 : 0;
+    height = Math.max(height, textLayout.naturalHeight + extraTop + extraBottom);
+    if (node.shape === 'cylinder') height += 8;
   }
 
-  return { width: Math.round(width), height: Math.round(height) };
+  if (node.height !== undefined) {
+    height = Math.max(node.height, textLayout.naturalHeight);
+  }
+
+  return {
+    width: Math.round(width),
+    height: Math.round(height),
+    lines: textLayout.lines,
+    fontSize: textLayout.fontSize,
+    maxTextW: textLayout.maxTextW,
+  };
 }
 
 function getSideNormal(side: PortSide): { dx: number; dy: number } {
@@ -197,25 +563,295 @@ function buildNodePorts(
   return { ports, explicitPorts };
 }
 
+function collectSubtreeNodes(item: LayoutItem, cache: WeakMap<LayoutItem, Set<string>>): Set<string> {
+  const hit = cache.get(item);
+  if (hit) return hit;
+  const set = new Set<string>();
+  if (item.kind === 'node') {
+    set.add(item.nodeId);
+  } else if (item.kind === 'row' || item.kind === 'col' || item.kind === 'group') {
+    for (const child of item.items) {
+      for (const id of collectSubtreeNodes(child, cache)) {
+        set.add(id);
+      }
+    }
+  }
+  cache.set(item, set);
+  return set;
+}
+
+function countBridgingTrunks(
+  a: LayoutItem,
+  b: LayoutItem,
+  trunks: TrunkSpec[],
+  cache: WeakMap<LayoutItem, Set<string>>
+): number {
+  if (trunks.length === 0) return 0;
+  const setA = collectSubtreeNodes(a, cache);
+  const setB = collectSubtreeNodes(b, cache);
+  if (setA.size === 0 || setB.size === 0) return 0;
+
+  let count = 0;
+  for (const t of trunks) {
+    const fromInA = t.from.some((ep) => setA.has(ep.nodeId));
+    const toInB = t.to.some((ep) => setB.has(ep.nodeId));
+    const fromInB = t.from.some((ep) => setB.has(ep.nodeId));
+    const toInA = t.to.some((ep) => setA.has(ep.nodeId));
+    if ((fromInA && toInB) || (fromInB && toInA)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function boxesOverlap(a: Box, b: Box, pad = 0): boolean {
+  return (
+    a.x - pad < b.x + b.w &&
+    a.x + a.w + pad > b.x &&
+    a.y - pad < b.y + b.h &&
+    a.y + a.h + pad > b.y
+  );
+}
+
+function shiftEverything(
+  shiftX: number,
+  shiftY: number,
+  placedNodes: Map<string, PlacedNode>,
+  placedGroups: PlacedGroup[],
+  placedBuses: PlacedBus[],
+  routedEdges: RoutedEdge[],
+  routedTrunks: RoutedTrunk[]
+): void {
+  if (shiftX === 0 && shiftY === 0) return;
+
+  for (const node of placedNodes.values()) {
+    node.x += shiftX;
+    node.y += shiftY;
+    const seen = new Set<PlacedPort>();
+    for (const port of node.ports.values()) {
+      if (seen.has(port)) continue;
+      seen.add(port);
+      port.x += shiftX;
+      port.y += shiftY;
+    }
+  }
+  for (const group of placedGroups) {
+    group.x += shiftX;
+    group.y += shiftY;
+  }
+  for (const bus of placedBuses) {
+    bus.x += shiftX;
+    bus.y += shiftY;
+    for (const lane of bus.lanes) {
+      lane.y += shiftY;
+    }
+  }
+  for (const edge of routedEdges) {
+    edge.fromPort = {
+      ...edge.fromPort,
+      x: edge.fromPort.x + shiftX,
+      y: edge.fromPort.y + shiftY,
+    };
+    edge.toPort = {
+      ...edge.toPort,
+      x: edge.toPort.x + shiftX,
+      y: edge.toPort.y + shiftY,
+    };
+    edge.points = edge.points.map((p) => ({
+      x: p.x + shiftX,
+      y: p.y + shiftY,
+    }));
+    if (edge.labelPos) {
+      edge.labelPos = {
+        x: edge.labelPos.x + shiftX,
+        y: edge.labelPos.y + shiftY,
+      };
+    }
+  }
+  for (const trunk of routedTrunks) {
+    trunk.barStart = {
+      x: trunk.barStart.x + shiftX,
+      y: trunk.barStart.y + shiftY,
+    };
+    trunk.barEnd = {
+      x: trunk.barEnd.x + shiftX,
+      y: trunk.barEnd.y + shiftY,
+    };
+    for (const drop of trunk.drops) {
+      drop.port = {
+        ...drop.port,
+        x: drop.port.x + shiftX,
+        y: drop.port.y + shiftY,
+      };
+      drop.busPoint = {
+        x: drop.busPoint.x + shiftX,
+        y: drop.busPoint.y + shiftY,
+      };
+    }
+    if (trunk.labelPos) {
+      trunk.labelPos = {
+        x: trunk.labelPos.x + shiftX,
+        y: trunk.labelPos.y + shiftY,
+      };
+    }
+  }
+}
+
 export function layoutDiagram(
   spec: DiagramSpec,
   options: RenderOptions = {}
 ): LayoutResult {
-  const nodeSizes = new Map<string, Size>();
+  const implicitCounts = countImplicitConnections(spec);
+  const compactNodes = new Set<string>();
+  collectCompactNodes(spec.layout, false, compactNodes);
+
+  const nodeMetrics = new Map<string, NodeMetrics>();
   for (const [id, node] of spec.nodes) {
-    nodeSizes.set(id, measureNode(node));
+    nodeMetrics.set(
+      id,
+      measureNode(node, implicitCounts.get(id) ?? 0, compactNodes.has(id))
+    );
   }
 
-  const itemSizes = new WeakMap<LayoutItem, Size>();
+  // Apply `grid:` policies to any group (supports arbitrary row/col combinations: 3x3, 3+3+2, 4+2, _, etc.)
+  const groupGridWidths = new WeakMap<LayoutItem, number>();
+  const collectDirectGridRows = (
+    items: LayoutItem[],
+    outRows: string[][]
+  ): void => {
+    for (const item of items) {
+      if (item.kind === 'node') {
+        outRows.push([item.nodeId]);
+      } else if (item.kind === 'row') {
+        const rowIds: string[] = [];
+        const collectRowNodes = (children: LayoutItem[]) => {
+          for (const c of children) {
+            if (c.kind === 'node') rowIds.push(c.nodeId);
+            else if (c.kind === 'row' || c.kind === 'col') collectRowNodes(c.items);
+          }
+        };
+        collectRowNodes(item.items);
+        if (rowIds.length > 0) outRows.push(rowIds);
+      } else if (item.kind === 'col') {
+        collectDirectGridRows(item.items, outRows);
+      }
+    }
+  };
 
-  const measureItem = (item: LayoutItem): Size => {
+  const applyGridPolicies = (items: LayoutItem[]): void => {
+    for (const item of items) {
+      if (item.kind === 'row' || item.kind === 'col') {
+        applyGridPolicies(item.items);
+      } else if (item.kind === 'group') {
+        if (item.grid) {
+          const rows: string[][] = [];
+          collectDirectGridRows(item.items, rows);
+          const allIds = rows.flat();
+          if (allIds.length > 0) {
+            let cellW = item.grid.cellWidth;
+            if (cellW === undefined) {
+              cellW = Math.max(
+                94,
+                ...allIds.map((id) => nodeMetrics.get(id)?.width ?? 94)
+              );
+            }
+            groupGridWidths.set(item, cellW);
+
+            for (const id of allIds) {
+              const ns = spec.nodes.get(id);
+              if (!ns) continue;
+              nodeMetrics.set(
+                id,
+                measureNode(ns, implicitCounts.get(id) ?? 0, true, cellW)
+              );
+            }
+
+            const rowMaxHeights = rows.map((r) =>
+              Math.max(...r.map((id) => nodeMetrics.get(id)?.height ?? 38))
+            );
+            const minRowH = Math.min(...rowMaxHeights);
+            const maxRowH = Math.max(...rowMaxHeights);
+            const unifyWholeGrid = maxRowH - minRowH <= 16;
+
+            for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+              const targetH = unifyWholeGrid ? maxRowH : rowMaxHeights[rIdx];
+              for (const id of rows[rIdx]) {
+                const ns = spec.nodes.get(id);
+                const m = nodeMetrics.get(id);
+                if (!m || ns?.height !== undefined) continue;
+                m.height = Math.max(m.height, targetH);
+              }
+            }
+          }
+        }
+        applyGridPolicies(item.items);
+      }
+    }
+  };
+  applyGridPolicies(spec.layout);
+
+  const itemSizes = new WeakMap<LayoutItem, Size>();
+  const subtreeCache = new WeakMap<LayoutItem, Set<string>>();
+
+  const verticalGapBetween = (
+    prev: LayoutItem,
+    next: LayoutItem,
+    inCompact: boolean
+  ): number => {
+    if (prev.kind === 'bus' || next.kind === 'bus') {
+      return BUS_MARGIN_Y;
+    }
+    const baseGap = inCompact ? COMPACT_ROW_GAP : ROW_GAP;
+    const bridges = countBridgingTrunks(prev, next, spec.trunks, subtreeCache);
+    if (bridges >= 2) {
+      return Math.max(baseGap, 46 + (bridges - 1) * BUS_LANE_GAP);
+    }
+    return baseGap;
+  };
+
+  const horizontalGapBetween = (
+    prev: LayoutItem,
+    next: LayoutItem,
+    siblingCount: number,
+    inCompact: boolean
+  ): number => {
+    const baseGap = inCompact
+      ? COMPACT_COL_GAP
+      : siblingCount >= 5
+        ? DENSE_ROW_COL_GAP
+        : COL_GAP;
+    const bridges = countBridgingTrunks(prev, next, spec.trunks, subtreeCache);
+    if (bridges >= 2) {
+      return Math.max(baseGap, 52 + (bridges - 1) * BUS_LANE_GAP);
+    }
+    return baseGap;
+  };
+
+  const measureItem = (
+    item: LayoutItem,
+    inCompact = false,
+    gridCellW?: number
+  ): Size => {
     if (item.kind === 'node') {
-      const sz = nodeSizes.get(item.nodeId) ?? { width: 120, height: 48 };
+      const m = nodeMetrics.get(item.nodeId);
+      const sz = m ? { width: m.width, height: m.height } : { width: 120, height: 48 };
       itemSizes.set(item, sz);
       return sz;
     }
     if (item.kind === 'spacer') {
-      const sz = { width: DEFAULT_SPACER_W, height: DEFAULT_SPACER_H };
+      const sz = {
+        width: gridCellW ?? DEFAULT_SPACER_W,
+        height: DEFAULT_SPACER_H,
+      };
+      itemSizes.set(item, sz);
+      return sz;
+    }
+    if (item.kind === 'bus') {
+      const h = Math.max(
+        20,
+        (item.lanes.length - 1) * BUS_LANE_GAP + BUS_INNER_PAD * 2
+      );
+      const sz = { width: 0, height: h };
       itemSizes.set(item, sz);
       return sz;
     }
@@ -226,17 +862,15 @@ export function layoutDiagram(
         itemSizes.set(item, sz);
         return sz;
       }
-      // First measure all real children
       const childSizes: (Size | null)[] = item.items.map((child) =>
-        child.kind === 'spacer' ? null : measureItem(child)
+        child.kind === 'spacer' ? null : measureItem(child, inCompact, gridCellW)
       );
-      // Resolve symmetric spacers so `row: _, fw, audit` centers `fw` perfectly!
       for (let i = 0; i < n; i++) {
         if (childSizes[i] === null) {
           const mirror = childSizes[n - 1 - i];
           const sz = mirror
             ? { width: mirror.width, height: 0 }
-            : { width: DEFAULT_SPACER_W, height: 0 };
+            : { width: gridCellW ?? DEFAULT_SPACER_W, height: 0 };
           childSizes[i] = sz;
           itemSizes.set(item.items[i], sz);
         }
@@ -246,7 +880,14 @@ export function layoutDiagram(
       for (let i = 0; i < n; i++) {
         const c = childSizes[i]!;
         totalW += c.width;
-        if (i > 0) totalW += COL_GAP;
+        if (i > 0) {
+          totalW += horizontalGapBetween(
+            item.items[i - 1],
+            item.items[i],
+            n,
+            inCompact
+          );
+        }
         maxH = Math.max(maxH, c.height);
       }
       const sz = { width: totalW, height: maxH };
@@ -261,7 +902,7 @@ export function layoutDiagram(
         return sz;
       }
       const childSizes: (Size | null)[] = item.items.map((child) =>
-        child.kind === 'spacer' ? null : measureItem(child)
+        child.kind === 'spacer' ? null : measureItem(child, inCompact, gridCellW)
       );
       for (let i = 0; i < n; i++) {
         if (childSizes[i] === null) {
@@ -279,29 +920,41 @@ export function layoutDiagram(
         const c = childSizes[i]!;
         maxW = Math.max(maxW, c.width);
         totalH += c.height;
-        if (i > 0) totalH += ROW_GAP;
+        if (i > 0) {
+          totalH += verticalGapBetween(
+            item.items[i - 1],
+            item.items[i],
+            inCompact
+          );
+        }
       }
       const sz = { width: maxW, height: totalH };
       itemSizes.set(item, sz);
       return sz;
     }
     // group
+    const groupCompact = inCompact || Boolean(item.compact || item.grid);
+    const nextGridW = groupGridWidths.get(item) ?? gridCellW;
+    const padX = groupCompact ? COMPACT_GROUP_PAD_X : GROUP_PAD_X;
+    const padTop = groupCompact ? COMPACT_GROUP_PAD_TOP : GROUP_PAD_TOP;
+    const padBottom = groupCompact ? COMPACT_GROUP_PAD_BOTTOM : GROUP_PAD_BOTTOM;
     const innerCol: LayoutItem = { kind: 'col', items: item.items };
-    const innerSz = measureItem(innerCol);
+    const innerSz = measureItem(innerCol, groupCompact, nextGridW);
     const titleMinW = estimateTextWidth(item.title, 13) + 40;
     const sz = {
-      width: Math.max(innerSz.width + GROUP_PAD_X * 2, titleMinW),
-      height: innerSz.height + GROUP_PAD_TOP + GROUP_PAD_BOTTOM,
+      width: Math.max(innerSz.width + padX * 2, titleMinW),
+      height: innerSz.height + padTop + padBottom,
     };
     itemSizes.set(item, sz);
     return sz;
   };
 
   const rootCol: LayoutItem = { kind: 'col', items: spec.layout };
-  const rootSize = measureItem(rootCol);
+  const rootSize = measureItem(rootCol, false);
 
   const placedNodes = new Map<string, PlacedNode>();
   const placedGroups: PlacedGroup[] = [];
+  const placedBuses: PlacedBus[] = [];
   const defaultShowPorts = options.showPorts ?? spec.showPorts ?? true;
 
   const placeItem = (
@@ -310,15 +963,35 @@ export function layoutDiagram(
     y: number,
     allocatedW: number,
     allocatedH: number,
-    depth: number
+    depth: number,
+    currentGroupId?: string,
+    inCompact = false
   ): void => {
     const sz = itemSizes.get(item) ?? { width: allocatedW, height: allocatedH };
 
     if (item.kind === 'spacer') return;
 
+    if (item.kind === 'bus') {
+      const lanes: PlacedBusLane[] = item.lanes.map((linkType, idx) => ({
+        linkType,
+        y: Math.round(y + BUS_INNER_PAD + idx * BUS_LANE_GAP),
+      }));
+      placedBuses.push({
+        id: item.id,
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.round(allocatedW),
+        height: Math.round(sz.height),
+        lanes,
+        groupId: currentGroupId,
+      });
+      return;
+    }
+
     if (item.kind === 'node') {
       const nodeSpec = spec.nodes.get(item.nodeId);
       if (!nodeSpec) return;
+      const m = nodeMetrics.get(nodeSpec.id);
       const nx = Math.round(x + (allocatedW - sz.width) / 2);
       const ny = Math.round(y + (allocatedH - sz.height) / 2);
       const { ports, explicitPorts } = buildNodePorts(
@@ -331,6 +1004,9 @@ export function layoutDiagram(
       placedNodes.set(nodeSpec.id, {
         id: nodeSpec.id,
         label: nodeSpec.label,
+        labelLines: m?.lines,
+        labelFontSize: m?.fontSize,
+        labelMaxWidth: m?.maxTextW,
         shape: nodeSpec.shape,
         tone: nodeSpec.tone,
         x: nx,
@@ -347,11 +1023,25 @@ export function layoutDiagram(
     if (item.kind === 'row') {
       let curX = x + (allocatedW - sz.width) / 2;
       const rowY = y + (allocatedH - sz.height) / 2;
-      for (let i = 0; i < item.items.length; i++) {
+      const n = item.items.length;
+      for (let i = 0; i < n; i++) {
         const child = item.items[i];
         const cSz = itemSizes.get(child) ?? { width: 0, height: 0 };
-        placeItem(child, curX, rowY, cSz.width, sz.height, depth);
-        curX += cSz.width + COL_GAP;
+        placeItem(
+          child,
+          curX,
+          rowY,
+          cSz.width,
+          sz.height,
+          depth,
+          currentGroupId,
+          inCompact
+        );
+        if (i < n - 1) {
+          curX +=
+            cSz.width +
+            horizontalGapBetween(child, item.items[i + 1], n, inCompact);
+        }
       }
       return;
     }
@@ -359,16 +1049,33 @@ export function layoutDiagram(
     if (item.kind === 'col') {
       const colX = x + (allocatedW - sz.width) / 2;
       let curY = y;
-      for (let i = 0; i < item.items.length; i++) {
+      const n = item.items.length;
+      for (let i = 0; i < n; i++) {
         const child = item.items[i];
         const cSz = itemSizes.get(child) ?? { width: 0, height: 0 };
-        placeItem(child, colX, curY, sz.width, cSz.height, depth);
-        curY += cSz.height + ROW_GAP;
+        placeItem(
+          child,
+          colX,
+          curY,
+          sz.width,
+          cSz.height,
+          depth,
+          currentGroupId,
+          inCompact
+        );
+        if (i < n - 1) {
+          curY +=
+            cSz.height +
+            verticalGapBetween(child, item.items[i + 1], inCompact);
+        }
       }
       return;
     }
 
     // group
+    const groupCompact = inCompact || Boolean(item.compact || item.grid);
+    const padX = groupCompact ? COMPACT_GROUP_PAD_X : GROUP_PAD_X;
+    const padTop = groupCompact ? COMPACT_GROUP_PAD_TOP : GROUP_PAD_TOP;
     const gx = Math.round(x + (allocatedW - sz.width) / 2);
     const gy = Math.round(y);
     placedGroups.push({
@@ -382,13 +1089,27 @@ export function layoutDiagram(
       depth,
     });
 
-    const contentW = sz.width - GROUP_PAD_X * 2;
-    let curY = gy + GROUP_PAD_TOP;
-    for (let i = 0; i < item.items.length; i++) {
+    const contentW = sz.width - padX * 2;
+    let curY = gy + padTop;
+    const n = item.items.length;
+    for (let i = 0; i < n; i++) {
       const child = item.items[i];
       const cSz = itemSizes.get(child) ?? { width: 0, height: 0 };
-      placeItem(child, gx + GROUP_PAD_X, curY, contentW, cSz.height, depth + 1);
-      curY += cSz.height + ROW_GAP;
+      placeItem(
+        child,
+        gx + padX,
+        curY,
+        contentW,
+        cSz.height,
+        depth + 1,
+        item.id,
+        groupCompact
+      );
+      if (i < n - 1) {
+        curY +=
+          cSz.height +
+          verticalGapBetween(child, item.items[i + 1], groupCompact);
+      }
     }
   };
 
@@ -396,16 +1117,17 @@ export function layoutDiagram(
   placeItem(rootCol, CANVAS_PAD, topOffset, rootSize.width, rootSize.height, 0);
 
   const baseWidth = Math.max(320, rootSize.width + CANVAS_PAD * 2);
-  const baseHeight = Math.max(
-    200,
-    rootSize.height + topOffset + CANVAS_PAD
-  );
+  const baseHeight = Math.max(200, rootSize.height + topOffset + CANVAS_PAD);
 
-  // Route edges orthogonally around placed nodes and groups
-  const routedEdges = routeEdges(spec.edges, placedNodes, placedGroups, {
-    width: baseWidth,
-    height: baseHeight,
-  });
+  // Route trunks (parallel bus lanes) and orthogonal edges
+  const { edges: routedEdges, trunks: routedTrunks } = routeDiagram(
+    spec.edges,
+    spec.trunks,
+    placedNodes,
+    placedGroups,
+    placedBuses,
+    { width: baseWidth, height: baseHeight }
+  );
 
   // Expand canvas bounds if outer bypass routes extend beyond initial padding
   let minX = 0;
@@ -429,53 +1151,137 @@ export function layoutDiagram(
     }
   }
 
-  // Shift everything positively if minX < 0 or minY < 0
+  for (const trunk of routedTrunks) {
+    for (const pt of [trunk.barStart, trunk.barEnd]) {
+      minX = Math.min(minX, pt.x - 36);
+      minY = Math.min(minY, pt.y - 36);
+      maxX = Math.max(maxX, pt.x + 36);
+      maxY = Math.max(maxY, pt.y + 36);
+    }
+    if (trunk.labelPos && trunk.spec.label) {
+      const lw = estimateTextWidth(trunk.spec.label, 12) + 20;
+      minX = Math.min(minX, trunk.labelPos.x - lw / 2 - 12);
+      maxX = Math.max(maxX, trunk.labelPos.x + lw / 2 + 12);
+    }
+  }
+
   const shiftX = minX < 0 ? Math.ceil(-minX) : 0;
   const shiftY = minY < 0 ? Math.ceil(-minY) : 0;
+  shiftEverything(
+    shiftX,
+    shiftY,
+    placedNodes,
+    placedGroups,
+    placedBuses,
+    routedEdges,
+    routedTrunks
+  );
 
-  if (shiftX > 0 || shiftY > 0) {
-    for (const node of placedNodes.values()) {
-      node.x += shiftX;
-      node.y += shiftY;
-      const seen = new Set<PlacedPort>();
-      for (const port of node.ports.values()) {
-        if (seen.has(port)) continue;
-        seen.add(port);
-        port.x += shiftX;
-        port.y += shiftY;
+  let finalWidth = Math.ceil(maxX + shiftX);
+  let finalHeight = Math.ceil(maxY + shiftY);
+
+  // Auto-place Legend when custom `link` definitions exist and legend is not hidden
+  let placedLegend: PlacedLegend | undefined;
+  const legendMode: LegendPosition = spec.legend ?? 'auto';
+  if (spec.links.size > 0 && legendMode !== 'hide') {
+    const items = Array.from(spec.links.values());
+    const maxLabelW = Math.max(
+      60,
+      ...items.map((l) => estimateTextWidth(l.label, 11.5))
+    );
+    const legendW = Math.ceil(Math.max(148, 28 + 10 + maxLabelW + 28));
+    const legendH = Math.ceil(30 + items.length * 22 + 10);
+    const pos = legendMode === 'auto' ? 'top-left' : legendMode;
+    const legendTopY = (spec.title ? TITLE_HEIGHT + 16 : 24);
+    const pad = 24;
+
+    const occupied: Box[] = [];
+    for (const n of placedNodes.values()) {
+      occupied.push({ x: n.x, y: n.y, w: n.width, h: n.height });
+    }
+    for (const g of placedGroups) {
+      occupied.push({ x: g.x, y: g.y, w: g.width, h: g.height });
+    }
+    for (const e of routedEdges) {
+      for (let i = 0; i < e.points.length - 1; i++) {
+        const a = e.points[i];
+        const b = e.points[i + 1];
+        occupied.push({
+          x: Math.min(a.x, b.x) - 4,
+          y: Math.min(a.y, b.y) - 4,
+          w: Math.abs(b.x - a.x) + 8,
+          h: Math.abs(b.y - a.y) + 8,
+        });
       }
     }
-    for (const group of placedGroups) {
-      group.x += shiftX;
-      group.y += shiftY;
+
+    let candidate: Box;
+    if (pos === 'top-left') {
+      candidate = { x: pad, y: legendTopY, w: legendW, h: legendH };
+    } else if (pos === 'top-right') {
+      candidate = {
+        x: finalWidth - pad - legendW,
+        y: legendTopY,
+        w: legendW,
+        h: legendH,
+      };
+    } else if (pos === 'bottom-left') {
+      candidate = {
+        x: pad,
+        y: Math.max(legendTopY, finalHeight - pad - legendH),
+        w: legendW,
+        h: legendH,
+      };
+    } else {
+      candidate = {
+        x: finalWidth - pad - legendW,
+        y: Math.max(legendTopY, finalHeight - pad - legendH),
+        w: legendW,
+        h: legendH,
+      };
     }
-    for (const edge of routedEdges) {
-      edge.fromPort = {
-        ...edge.fromPort,
-        x: edge.fromPort.x + shiftX,
-        y: edge.fromPort.y + shiftY,
-      };
-      edge.toPort = {
-        ...edge.toPort,
-        x: edge.toPort.x + shiftX,
-        y: edge.toPort.y + shiftY,
-      };
-      edge.points = edge.points.map((p) => ({ x: p.x + shiftX, y: p.y + shiftY }));
-      if (edge.labelPos) {
-        edge.labelPos = {
-          x: edge.labelPos.x + shiftX,
-          y: edge.labelPos.y + shiftY,
-        };
+
+    const collides = occupied.some((b) => boxesOverlap(candidate, b, 14));
+    if (collides) {
+      const gutter = legendW + 32;
+      if (pos === 'top-left' || pos === 'bottom-left') {
+        shiftEverything(
+          gutter,
+          0,
+          placedNodes,
+          placedGroups,
+          placedBuses,
+          routedEdges,
+          routedTrunks
+        );
+        finalWidth += gutter;
+        candidate.x = pad;
+      } else {
+        candidate.x = finalWidth + 8;
+        finalWidth += gutter;
       }
+      finalHeight = Math.max(finalHeight, candidate.y + legendH + pad);
     }
+
+    placedLegend = {
+      x: Math.round(candidate.x),
+      y: Math.round(candidate.y),
+      width: legendW,
+      height: legendH,
+      items,
+    };
   }
 
   return {
     title: spec.title,
-    width: Math.ceil(maxX + shiftX),
-    height: Math.ceil(maxY + shiftY),
+    width: finalWidth,
+    height: finalHeight,
+    links: spec.links,
     nodes: placedNodes,
     groups: placedGroups,
+    buses: placedBuses,
     edges: routedEdges,
+    trunks: routedTrunks,
+    legend: placedLegend,
   };
 }

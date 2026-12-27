@@ -189,12 +189,13 @@ body,
   overflow: auto;
   display: flex;
   align-items: flex-start;
-  justify-content: center;
+  justify-content: flex-start;
   padding: 28px;
 }
 
 .svg-stage {
-  transform-origin: top center;
+  margin: 0 auto;
+  transform-origin: top left;
   transition: transform 0.12s ease;
 }
 

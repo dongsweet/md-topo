@@ -140,7 +140,23 @@ describe('md-topo orthogonal router & renderer', () => {
       const { svg, layout } = renderMdTopo(snippet);
       expect(svg).toContain('<svg');
       expect(svg).toContain('</svg>');
-      expect(layout.edges.length).toBeGreaterThan(0);
+      expect(layout.edges.length + layout.trunks.length).toBeGreaterThan(0);
+
+      for (const trunk of layout.trunks) {
+        if (trunk.orientation === 'horizontal') {
+          expect(Math.abs(trunk.barStart.y - trunk.barEnd.y)).toBeLessThan(0.5);
+          for (const d of trunk.drops) {
+            expect(Math.abs(d.port.x - d.busPoint.x)).toBeLessThan(0.5);
+            expect(Math.abs(d.busPoint.y - trunk.barStart.y)).toBeLessThan(0.5);
+          }
+        } else {
+          expect(Math.abs(trunk.barStart.x - trunk.barEnd.x)).toBeLessThan(0.5);
+          for (const d of trunk.drops) {
+            expect(Math.abs(d.port.y - d.busPoint.y)).toBeLessThan(0.5);
+            expect(Math.abs(d.busPoint.x - trunk.barStart.x)).toBeLessThan(0.5);
+          }
+        }
+      }
 
       for (const edge of layout.edges) {
         expect(edge.points.length).toBeGreaterThanOrEqual(2);
@@ -199,5 +215,307 @@ describe('md-topo orthogonal router & renderer', () => {
       {}
     );
     expect(renderedPlot).toContain('<svg');
+  });
+});
+
+describe('md-topo parallel bus trunks, typed links & auto legend', () => {
+  it('parses link types, legend position, bus lanes, typed arrows, and parenthesized trunks', () => {
+    const spec = parseDiagram(`
+legend: top-left
+link mgmt: 平台管理网 10GE (black)
+link biz: 业务网 10GE (orange, thick)
+link custom: 自定义专线 (#0ea5e9, dashed)
+
+group 业务区 (blue):
+  row: sw1, sw2
+  bus: mgmt, biz, custom
+  row: s1, s2, s3
+
+sw1 --[mgmt]-- (s1, s2, s3)
+sw2 --[biz]-- (s2, s3)
+sw1 -[custom]-> s1
+`);
+
+    expect(spec.legend).toBe('top-left');
+    expect(spec.links.size).toBe(3);
+    expect(spec.links.get('biz')?.color).toBe('orange');
+    expect(spec.links.get('biz')?.style).toBe('thick');
+    expect(spec.links.get('custom')?.color).toBe('#0ea5e9');
+    expect(spec.links.get('custom')?.style).toBe('dashed');
+
+    expect(spec.trunks.length).toBe(2);
+    expect(spec.trunks[0].linkType).toBe('mgmt');
+    expect(spec.trunks[0].to.map((e) => e.nodeId)).toEqual(['s1', 's2', 's3']);
+    // Inherits thick style from `link biz`
+    expect(spec.trunks[1].style).toBe('thick');
+    // Ordinary typed edge inherits dashed style from `link custom`
+    expect(spec.edges.length).toBe(1);
+    expect(spec.edges[0].style).toBe('dashed');
+    expect(spec.edges[0].arrowEnd).toBe(true);
+  });
+
+  it('routes explicit multi-lane bus bands with strict top-to-bottom track order and zero legend overlap', () => {
+    const { svg, layout } = renderMdTopo(`
+title: 多平面总线测试
+link mgmt: 平台管理 (black)
+link biz: 业务网 (orange)
+link pub: 存储Public (green)
+link cluster: 存储Cluster (red)
+
+group 计算集群 (blue):
+  row: sw_cls, sw_pub, sw_biz, sw_mgmt
+  bus: mgmt, biz, pub, cluster
+  row: sec, stor, calc, ctrl
+
+sw_mgmt --[mgmt]-- (stor, calc, ctrl)
+sw_biz  --[biz]--  (sec, calc, ctrl)
+sw_pub  --[pub]--  (stor, calc, ctrl)
+sw_cls  --[cluster]-- stor
+`);
+
+    // All 4 planes (including 1-to-1 `sw_cls --[cluster]-- stor` promoted onto bus!) become horizontal trunks
+    expect(layout.trunks.length).toBe(4);
+    const yByType = new Map(layout.trunks.map((t) => [t.spec.linkType, t.barStart.y]));
+    expect(yByType.get('mgmt')!).toBeLessThan(yByType.get('biz')!);
+    expect(yByType.get('biz')!).toBeLessThan(yByType.get('pub')!);
+    expect(yByType.get('pub')!).toBeLessThan(yByType.get('cluster')!);
+
+    // Legend is auto-placed and does not overlap any group or node
+    expect(layout.legend).toBeDefined();
+    const leg = layout.legend!;
+    for (const g of layout.groups) {
+      const overlaps =
+        leg.x < g.x + g.width &&
+        leg.x + leg.width > g.x &&
+        leg.y < g.y + g.height &&
+        leg.y + leg.height > g.y;
+      expect(overlaps).toBe(false);
+    }
+
+    // SVG contains trunk group, colored strokes, and legend
+    expect(svg).toContain('class="mp-trunks"');
+    expect(svg).toContain('class="mp-legend"');
+    expect(svg).toContain('平台管理');
+    expect(svg).toContain('#ea580c'); // orange
+    expect(svg).toContain('#16a34a'); // green
+    expect(svg).toContain('#dc2626'); // red
+  });
+
+  it('auto-expands corridors and separates parallel trunks even without an explicit bus directive', () => {
+    const { layout } = renderMdTopo(`
+link a: 平面A (blue)
+link b: 平面B (green)
+link c: 平面C (amber)
+link d: 平面D (red)
+
+row: s1, s2, s3, s4
+row: n1, n2, n3, n4
+
+s1 --[a]-- (n1, n2, n3, n4)
+s2 --[b]-- (n1, n2, n3, n4)
+s3 --[c]-- (n1, n2, n3, n4)
+s4 --[d]-- (n1, n2, n3, n4)
+`);
+
+    expect(layout.trunks.length).toBe(4);
+    const ys = layout.trunks.map((t) => t.barStart.y).sort((x, y) => x - y);
+    // Every pair of parallel horizontal tracks is cleanly separated (>= 10px)
+    for (let i = 0; i < ys.length - 1; i++) {
+      expect(ys[i + 1] - ys[i]).toBeGreaterThanOrEqual(10);
+    }
+
+    // Crossing-free port spreading on n1 (leftmost node, all 4 trunks extend right):
+    // higher track (smaller y) sits further left on n1.top
+    const n1Drops = layout.trunks
+      .map((t) => ({
+        busY: t.barStart.y,
+        dropX: t.drops.find((d) => d.nodeId === 'n1')!.port.x,
+      }))
+      .sort((a, b) => a.busY - b.busY);
+
+    for (let i = 0; i < n1Drops.length - 1; i++) {
+      expect(n1Drops[i].dropX).toBeLessThan(n1Drops[i + 1].dropX);
+    }
+  });
+
+  it('supports vertical trunks between side-by-side columns', () => {
+    const { layout, svg } = renderMdTopo(`
+row:
+  col: a1, a2, a3
+  col: b1, b2
+
+(a1, a2, a3) -> (b1, b2)
+`);
+
+    expect(layout.trunks.length).toBe(1);
+    expect(layout.trunks[0].orientation).toBe('vertical');
+    expect(layout.trunks[0].barStart.x).toBe(layout.trunks[0].barEnd.x);
+    expect(svg).toContain('class="mp-trunk"');
+  });
+
+  it('repels collinear vertical drops of different trunks and renders under-pass gaps at crossings', () => {
+    const fuzhou = PRESETS.find((p) => p.id === 'fuzhou-cloud')!;
+    const { layout, svg } = renderMdTopo(fuzhou.content);
+
+    // Check every pair of vertical drops belonging to different horizontal trunks:
+    // if their Y spans overlap, their X coordinates must be cleanly separated (>= 10px)
+    const hTrunks = layout.trunks.filter((t) => t.orientation === 'horizontal');
+    for (let i = 0; i < hTrunks.length; i++) {
+      for (let j = i + 1; j < hTrunks.length; j++) {
+        for (const da of hTrunks[i].drops) {
+          for (const db of hTrunks[j].drops) {
+            const aMinY = Math.min(da.port.y, da.busPoint.y);
+            const aMaxY = Math.max(da.port.y, da.busPoint.y);
+            const bMinY = Math.min(db.port.y, db.busPoint.y);
+            const bMaxY = Math.max(db.port.y, db.busPoint.y);
+            const yOverlap = Math.min(aMaxY, bMaxY) - Math.max(aMinY, bMinY);
+            if (yOverlap > 2) {
+              expect(Math.abs(da.port.x - db.port.x)).toBeGreaterThanOrEqual(10);
+            }
+          }
+        }
+      }
+    }
+
+    // Crossing vertical drops split with transparent under-pass gaps (multiple M commands in one path)
+    expect(svg).toMatch(/d="M [^"]+ L [^"]+ M [^"]+ L [^"]+"/);
+  });
+
+  it('assigns equal parallel spacing and crossing-free nesting to adjacent-corridor Z-bend edges', () => {
+    const fuzhou = PRESETS.find((p) => p.id === 'fuzhou-cloud')!;
+    const { layout } = renderMdTopo(fuzhou.content);
+
+    // Check core_gov.d1, d2, d3 -> sw_cls1, sw_pub1, sw_biz1 (all left-bending in same corridor)
+    const dEdges = ['d1', 'd2', 'd3'].map((port) =>
+      layout.edges.find(
+        (e) => e.spec.from.nodeId === 'core_gov' && e.spec.from.port === port
+      )!
+    );
+    expect(dEdges.every(Boolean)).toBe(true);
+
+    // Extract each edge's horizontal track Y
+    const trackYs = dEdges.map((e) => {
+      const hSeg = e.points.find(
+        (p, idx) => idx < e.points.length - 1 && Math.abs(p.y - e.points[idx + 1].y) < 0.5
+      )!;
+      return hSeg.y;
+    });
+
+    // Crossing-free PCB nesting: d1 (leftmost) highest, d2 middle, d3 lowest, spaced ~14px apart
+    expect(trackYs[0]).toBeLessThan(trackYs[1]);
+    expect(trackYs[1]).toBeLessThan(trackYs[2]);
+    expect(trackYs[1] - trackYs[0]).toBeGreaterThanOrEqual(12);
+    expect(trackYs[2] - trackYs[1]).toBeGreaterThanOrEqual(12);
+  });
+
+  it('supports connecting edges directly to a group border (named ID or title) and compact group layout', () => {
+    const { spec, layout, svg } = renderMdTopo(`
+group ops_zone "运维管理区" (blue, compact):
+  row: ztna, otp, bastion
+  row: vuln, edr, soc
+
+row: acc
+
+ops_zone.bottom -> acc.top
+`);
+
+    // Must NOT create a fake standalone node for ops_zone
+    expect(spec.nodes.has('ops_zone')).toBe(false);
+    expect(layout.nodes.has('ops_zone')).toBe(false);
+
+    const grp = layout.groups.find((g) => g.id === 'ops_zone')!;
+    const acc = layout.nodes.get('acc')!;
+    expect(grp).toBeDefined();
+    expect(grp.title).toBe('运维管理区');
+
+    // Edge starts right on the group's bottom border and connects cleanly to acc.top
+    expect(layout.edges.length).toBe(1);
+    const edge = layout.edges[0];
+    expect(Math.abs(edge.fromPort.y - (grp.y + grp.height))).toBeLessThan(0.5);
+    expect(Math.abs(edge.toPort.y - acc.y)).toBeLessThan(0.5);
+
+    // Compact group uses tight 16px gaps between rows/cols
+    const ztna = layout.nodes.get('ztna')!;
+    const otp = layout.nodes.get('otp')!;
+    const vuln = layout.nodes.get('vuln')!;
+    expect(otp.x - (ztna.x + ztna.width)).toBe(16);
+    expect(vuln.y - (ztna.y + ztna.height)).toBe(16);
+    expect(svg).toContain('运维管理区');
+
+    // Also supports referencing a group directly by its Chinese title without an explicit ID
+    const byTitle = renderMdTopo(`
+group 运维池 (slate, compact):
+  row: a, b
+row: gw
+运维池.bottom -> gw.top
+`);
+    expect(byTitle.spec.nodes.has('运维池')).toBe(false);
+    expect(byTitle.layout.edges.length).toBe(1);
+  });
+
+  it('supports universal grid sizing (4字 / px / auto), arbitrary row mixes, multi-line wrapping & adaptive heights', () => {
+    // 1. 3+3+2 mixed grid with 4字 width, short + medium + long labels + spacer alignment
+    const { layout, svg } = renderMdTopo(`
+a: 零信任综合网关
+b: OTP Server
+c: 堡垒机
+d: 漏洞扫描
+e: EDR终端防护
+f: 态势感知系统
+g: 监控服务器
+h: 日志审计
+
+group pool "组件池" (blue):
+  grid: 4字
+  row: a, b, c
+  row: d, e, f
+  row: g, h, _
+`);
+
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    const widths = new Set(ids.map((id) => layout.nodes.get(id)!.width));
+    const heights = new Set(ids.map((id) => layout.nodes.get(id)!.height));
+    // All 8 cards share exact uniform width & height (1-2 line mix unifies height)
+    expect(widths.size).toBe(1);
+    expect(heights.size).toBe(1);
+
+    // Column alignment: a/d/g share exact X, b/e/h share exact X (even on 2-item row with `_`!)
+    expect(layout.nodes.get('a')!.x).toBe(layout.nodes.get('d')!.x);
+    expect(layout.nodes.get('d')!.x).toBe(layout.nodes.get('g')!.x);
+    expect(layout.nodes.get('b')!.x).toBe(layout.nodes.get('e')!.x);
+    expect(layout.nodes.get('e')!.x).toBe(layout.nodes.get('h')!.x);
+
+    // Long labels wrap cleanly into multiple lines; ASCII/CJK boundary splits `EDR` | `终端防护`
+    expect(layout.nodes.get('a')!.labelLines!.length).toBe(2);
+    expect(layout.nodes.get('e')!.labelLines).toEqual(['EDR', '终端防护']);
+    expect(layout.nodes.get('c')!.labelLines).toEqual(['堡垒机']);
+    expect(svg).toContain('>EDR</text>');
+    expect(svg).toContain('>终端防护</text>');
+
+    // 2. Extreme outlier row (4-line card mixed with 1-line row) keeps uniform column width
+    //    while adapting height per row instead of stretching short rows awkwardly!
+    const extreme = renderMdTopo(`
+s1: 短卡1
+s2: 短卡2
+long1: 统一安全运营数据综合分析研判平台系统
+s3: 短卡3
+
+group mixed "混排池" (slate):
+  grid: 4字
+  row: s1, s2
+  row: long1, s3
+`);
+    const s1 = extreme.layout.nodes.get('s1')!;
+    const s2 = extreme.layout.nodes.get('s2')!;
+    const long1 = extreme.layout.nodes.get('long1')!;
+    const s3 = extreme.layout.nodes.get('s3')!;
+
+    expect(s1.width).toBe(long1.width);
+    expect(s1.x).toBe(long1.x);
+    expect(long1.labelLines!.length).toBeGreaterThanOrEqual(3);
+    // Row 2 shares tall height, while Row 1 stays sleek & compact!
+    expect(long1.height).toBe(s3.height);
+    expect(s1.height).toBe(s2.height);
+    expect(long1.height).toBeGreaterThan(s1.height);
   });
 });
