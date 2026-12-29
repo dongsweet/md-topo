@@ -558,6 +558,70 @@ group mixed "混排池" (slate):
     expect(s1.height).toBe(s2.height);
     expect(long1.height).toBeGreaterThan(s1.height);
   });
+
+  it('routes multi-port fan-out into a titled group cleanly without cutting through the group badge or fusing parallel wires', () => {
+    const { layout } = renderMdTopo(`
+link dci: 多云 DCI (purple)
+link offload: 异构卸载 (orange)
+
+wan: AI WAN & 多云高速 DCI 骨干网\\nAzure ExpressRoute / 300+ Tb/s → Multi-Pb/s 光传输 (purple)
+  bottom: p1, p2, p3, p4
+
+azure: Microsoft Azure Fairwater\\nGB200 NVL72 (数十万卡)\\n800G IB / Spectrum-X + MRC (blue)
+oci: Oracle OCI Stargate Abilene\\n800MW-1.2GW / 8栋液冷楼\\nGB200 NVL72 + RoCEv2 Zettascale (red)
+cw: CoreWeave 弹性 AI 云\\n专用 GPU 集群\\n承接消费级与发布洪峰 (green)
+asic: 异构低时延推理层\\nCerebras WSE-3 (15× 极速 Decode)\\nAMD Instinct + Broadcom ASIC (amber)
+
+row: wan
+group 多云与异构算力层 (2026 迈向 ~5 GW) (blue):
+  row: azure, oci, cw, asic
+
+wan.p1 -[dci]-> azure.top : 区域互联
+wan.p2 -[dci]-> oci.top : 跨云 DCI
+wan.p3 -[dci]-> cw.top : 弹性溢出
+wan.p4 -[offload]-> asic.top : 实时语音 / Agent 卸载
+azure.right <-[dci]-> oci.left : AI WAN
+`);
+
+    const grp = layout.groups[0];
+    expect(grp).toBeDefined();
+    // Group title badge bounding box (same geometry as renderer)
+    const badgeX1 = grp.x + 12;
+    const badgeY1 = grp.y + 9;
+    const badgeY2 = grp.y + 31;
+    const badgeApproxX2 = grp.x + 12 + 200; // generous check covering title text
+
+    // 1. No edge segment may cut through the group's title badge text!
+    for (const edge of layout.edges) {
+      for (let i = 0; i < edge.points.length - 1; i++) {
+        const a = edge.points[i];
+        const b = edge.points[i + 1];
+        const minX = Math.min(a.x, b.x);
+        const maxX = Math.max(a.x, b.x);
+        const minY = Math.min(a.y, b.y);
+        const maxY = Math.max(a.y, b.y);
+        const hitsBadge =
+          maxX > badgeX1 + 2 &&
+          minX < badgeApproxX2 - 2 &&
+          maxY > badgeY1 + 2 &&
+          minY < badgeY2 - 2;
+        expect(hitsBadge).toBe(false);
+      }
+    }
+
+    // 2. Left fan-out pair (p1 -> azure, p2 -> oci) must have distinct parallel horizontal tracks
+    //    separated by >= 10px (never fusing together) and staying cleanly above the group border!
+    const e1 = layout.edges.find((e) => e.spec.from.port === 'p1')!;
+    const e2 = layout.edges.find((e) => e.spec.from.port === 'p2')!;
+    const getHorizontalY = (pts: { x: number; y: number }[]) =>
+      pts.find((p, i) => i < pts.length - 1 && Math.abs(p.y - pts[i + 1].y) < 0.5)!.y;
+
+    const y1 = getHorizontalY(e1.points);
+    const y2 = getHorizontalY(e2.points);
+    expect(Math.abs(y1 - y2)).toBeGreaterThanOrEqual(10);
+    expect(y1).toBeLessThan(grp.y);
+    expect(y2).toBeLessThan(grp.y);
+  });
 });
 
 describe('playground localStorage workspace storage', () => {

@@ -1514,6 +1514,7 @@ function routeCorridorZBends(
   preparedEdges: PreparedEdge[],
   obstacles: Rect[],
   nodeObstacleById: Map<string, Rect>,
+  groups: PlacedGroup[],
   routedSegs: OrthoSeg[],
   routedByIdx: (RoutedEdge | undefined)[],
   labelPositions: Point[]
@@ -1586,11 +1587,31 @@ function routeCorridorZBends(
       if (topToBottom || bottomToTop) {
         const upper = topToBottom ? fp : tp;
         const lower = topToBottom ? tp : fp;
-        const midY = (upper.y + lower.y) / 2;
+        const lowerNode = topToBottom ? pe.to.node : pe.from.node;
+        const upperNode = topToBottom ? pe.from.node : pe.to.node;
+
+        // If upper node is outside a group and lower node is inside it, keep the
+        // horizontal bend cleanly ABOVE the group's top dashed border so wires & labels
+        // sit in open whitespace and never ride on top of the group header!
+        let effectiveMax = lower.y;
+        for (const g of groups) {
+          const lowerInside =
+            lowerNode.x >= g.x &&
+            lowerNode.x + lowerNode.width <= g.x + g.width &&
+            lowerNode.y >= g.y &&
+            lowerNode.y + lowerNode.height <= g.y + g.height;
+          const upperAbove = upperNode.y + upperNode.height <= g.y - 24;
+          if (lowerInside && upperAbove) {
+            effectiveMax = Math.min(effectiveMax, g.y - 6);
+          }
+        }
+
+        if (effectiveMax - upper.y < MIN_STUB_MARGIN * 2) continue;
+
+        const midY = (upper.y + effectiveMax) / 2;
         const ignA = nodeObstacleById.get(pe.from.node.id);
         const ignB = nodeObstacleById.get(pe.to.node.id);
 
-        // Quick feasibility check: corridor must not have an intermediate node blocking the vertical drops
         const blocked =
           hitsAnyObstacle(upper.x, upper.y, upper.x, midY, ignA, ignB) ||
           hitsAnyObstacle(lower.x, midY, lower.x, lower.y, ignA, ignB) ||
@@ -1602,7 +1623,7 @@ function routeCorridorZBends(
             pe,
             isHorizontal: true,
             corridorMin: upper.y,
-            corridorMax: lower.y,
+            corridorMax: effectiveMax,
             firstCoord: upper.x,
             secondCoord: lower.x,
             spanMin: Math.min(upper.x, lower.x),
@@ -1930,16 +1951,76 @@ export function routeDiagram(
     nodeObstacleById.set(n.id, r);
   }
 
+  const badgeRects: { group: PlacedGroup; rect: Rect }[] = [];
   for (const g of groups) {
     const badgeW = estimateTextWidth(g.title, 12) + 20;
     const badgeH = 22;
-    obstacles.push({
-      x: g.x + 8,
-      y: g.y + 5,
-      w: badgeW + 8,
-      h: badgeH + 8,
-    });
+    const rect: Rect = {
+      x: g.x + 10,
+      y: g.y + 7,
+      w: badgeW + 6,
+      h: badgeH + 4,
+    };
+    obstacles.push(rect);
+    badgeRects.push({ group: g, rect });
   }
+
+  // Nudge implicit top ports of nodes that sit directly under their enclosing group's title badge
+  // when there is clear space on the right portion of the node's top edge.
+  const nudgeImplicitTopPortsClearOfBadges = () => {
+    const sideEndpoints = new Map<string, ResolvedEndpoint[]>();
+    const addEp = (ep: ResolvedEndpoint) => {
+      const k = `${ep.node.id}:${ep.port.side}`;
+      let list = sideEndpoints.get(k);
+      if (!list) {
+        list = [];
+        sideEndpoints.set(k, list);
+      }
+      list.push(ep);
+    };
+    for (const pe of preparedEdges) {
+      addEp(pe.from);
+      addEp(pe.to);
+    }
+
+    for (const pe of preparedEdges) {
+      for (const ep of [pe.from, pe.to]) {
+        if (!ep.isAutoSpreadCandidate || ep.port.side !== 'top' || ep.node.shape === 'diamond') {
+          continue;
+        }
+        // Only nudge when the other endpoint is above the group's top border
+        for (const { group: g, rect: badge } of badgeRects) {
+          const nodeInsideGroup =
+            ep.node.x >= g.x &&
+            ep.node.x + ep.node.width <= g.x + g.width &&
+            ep.node.y >= g.y &&
+            ep.node.y + ep.node.height <= g.y + g.height;
+          if (!nodeInsideGroup) continue;
+          if (ep.otherCenter.y >= g.y) continue;
+
+          // Does vertical drop at ep.port.x cut through this badge?
+          const hitsBadgeX =
+            ep.port.x >= badge.x - 3 && ep.port.x <= badge.x + badge.w + 3;
+          if (!hitsBadgeX) continue;
+
+          // Prefer nudging to the clear area right of the badge on this node's top edge
+          const clearLeft = badge.x + badge.w + 10;
+          const maxRight = ep.node.x + ep.node.width - 14;
+          if (clearLeft <= maxRight) {
+            const sibs = sideEndpoints.get(`${ep.node.id}:top`) ?? [];
+            const candidateX = Math.round(Math.min(maxRight, (clearLeft + maxRight) / 2) * 10) / 10;
+            const collidesSibling = sibs.some(
+              (s) => s !== ep && Math.abs(s.port.x - candidateX) < 12
+            );
+            if (!collidesSibling) {
+              ep.port = { ...ep.port, x: candidateX };
+            }
+          }
+        }
+      }
+    }
+  };
+  nudgeImplicitTopPortsClearOfBadges();
 
   const routedByIdx = new Array<RoutedEdge | undefined>(preparedEdges.length);
   const labelPositions: Point[] = [];
@@ -1949,6 +2030,7 @@ export function routeDiagram(
     preparedEdges,
     obstacles,
     nodeObstacleById,
+    groups,
     routedSegs,
     routedByIdx,
     labelPositions
@@ -1974,11 +2056,11 @@ export function routeDiagram(
     rawXs.push(
       g.x - 16,
       g.x + 14,
-      g.x + badgeW + 22,
+      g.x + badgeW + 24,
       g.x + g.width - 14,
       g.x + g.width + 16
     );
-    rawYs.push(g.y - 16, g.y + 38, g.y + g.height - 14, g.y + g.height + 16);
+    rawYs.push(g.y - 16, g.y + 42, g.y + g.height - 14, g.y + g.height + 16);
   }
 
   // Multi-track parallel lanes inside open gaps between node bands
@@ -2013,16 +2095,26 @@ export function routeDiagram(
     }
   }
 
-  // Add exact stub coordinates for every edge
+  // Add exact stub coordinates for every edge (clamped cleanly clear of any obstacle such as a group badge)
+  const computeSafeStub = (port: PlacedPort): Point => {
+    for (const len of [STUB_LEN, 12, 8, 5]) {
+      const pt = {
+        x: Math.round((port.x + port.dx * len) * 10) / 10,
+        y: Math.round((port.y + port.dy * len) * 10) / 10,
+      };
+      if (!obstacles.some((r) => pointInRect(pt.x, pt.y, r))) {
+        return pt;
+      }
+    }
+    return {
+      x: Math.round((port.x + port.dx * 6) * 10) / 10,
+      y: Math.round((port.y + port.dy * 6) * 10) / 10,
+    };
+  };
+
   const stubs = preparedEdges.map((pe) => {
-    const s = {
-      x: Math.round((pe.from.port.x + pe.from.port.dx * STUB_LEN) * 10) / 10,
-      y: Math.round((pe.from.port.y + pe.from.port.dy * STUB_LEN) * 10) / 10,
-    };
-    const e = {
-      x: Math.round((pe.to.port.x + pe.to.port.dx * STUB_LEN) * 10) / 10,
-      y: Math.round((pe.to.port.y + pe.to.port.dy * STUB_LEN) * 10) / 10,
-    };
+    const s = computeSafeStub(pe.from.port);
+    const e = computeSafeStub(pe.to.port);
     rawXs.push(s.x, e.x);
     rawYs.push(s.y, e.y);
     pinnedX.add(s.x);
