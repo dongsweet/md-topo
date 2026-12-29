@@ -1,3 +1,4 @@
+import MarkdownIt from 'markdown-it';
 import { renderMdTopo, RenderOptions, ThemeMode } from '../core';
 
 export interface MarkdownItLike {
@@ -31,6 +32,14 @@ function parseFenceOptions(info: string, base: RenderOptions): RenderOptions {
 
 function isMdTopoFence(lang: string | undefined): boolean {
   return lang === 'mdtopo' || lang === 'mdplot';
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 /**
@@ -68,119 +77,50 @@ export function mdTopoMarkdownItPlugin(
 /** @deprecated Use mdTopoMarkdownItPlugin instead */
 export const mdPlotMarkdownItPlugin = mdTopoMarkdownItPlugin;
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function renderInlineMarkdown(text: string): string {
-  return escapeHtml(text)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
-}
-
 /**
- * Lightweight zero-dependency Markdown preview renderer supporting headings, paragraphs,
- * bullet lists, inline code, and ```mdtopo / ```mdplot fenced blocks.
+ * Full CommonMark + GFM Markdown renderer powered by `markdown-it` + `mdTopoMarkdownItPlugin`.
+ * Supports GFM tables, nested/ordered lists, links, strikethrough, blockquotes, fenced code,
+ * and inline ```mdtopo / ```mdplot diagrams (with raw HTML disabled for XSS safety).
  */
 export function renderMarkdownWithMdTopo(
   markdown: string,
   defaultOptions: RenderOptions = {}
 ): string {
-  const lines = markdown.split(/\r?\n/);
-  const html: string[] = [];
-  let i = 0;
+  const md = new MarkdownIt({
+    html: false,
+    linkify: true,
+    typographer: false,
+  });
 
-  while (i < lines.length) {
-    const line = lines[i];
+  mdTopoMarkdownItPlugin(md as unknown as MarkdownItLike, defaultOptions);
 
-    // Fenced code block
-    const fenceMatch = line.match(/^```(.*)$/);
-    if (fenceMatch) {
-      const info = fenceMatch[1].trim();
-      const lang = info.split(/\s+/)[0]?.toLowerCase() ?? '';
-      const buf: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].startsWith('```')) {
-        buf.push(lines[i]);
-        i++;
-      }
-      i++; // consume closing ```
+  // Wrap tables so wide multi-column technical comparison tables scroll cleanly
+  const defaultTableOpen = md.renderer.rules.table_open;
+  const defaultTableClose = md.renderer.rules.table_close;
+  md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
+    const inner = defaultTableOpen
+      ? defaultTableOpen(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options);
+    return `<div class="md-table-wrap">${inner}`;
+  };
+  md.renderer.rules.table_close = (tokens, idx, options, env, self) => {
+    const inner = defaultTableClose
+      ? defaultTableClose(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options);
+    return `${inner}</div>`;
+  };
 
-      const code = buf.join('\n');
-      if (isMdTopoFence(lang)) {
-        try {
-          const opts = parseFenceOptions(info, defaultOptions);
-          const { svg } = renderMdTopo(code, opts);
-          html.push(`<div class="mdtopo-diagram">${svg}</div>`);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          html.push(`<div class="mdtopo-error">${escapeHtml(msg)}</div>`);
-        }
-      } else {
-        html.push(
-          `<pre class="md-code"><code class="lang-${escapeHtml(lang)}">${escapeHtml(code)}</code></pre>`
-        );
-      }
-      continue;
-    }
+  // Open links safely in a new tab
+  const defaultLinkOpen = md.renderer.rules.link_open;
+  md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+    tokens[idx].attrSet('target', '_blank');
+    tokens[idx].attrSet('rel', 'noopener noreferrer');
+    return defaultLinkOpen
+      ? defaultLinkOpen(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options);
+  };
 
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-
-    // Headings
-    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
-    if (hMatch) {
-      const level = hMatch[1].length;
-      html.push(`<h${level}>${renderInlineMarkdown(hMatch[2])}</h${level}>`);
-      i++;
-      continue;
-    }
-
-    // Bullet lists
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*[-*]\s+/, ''))}</li>`);
-        i++;
-      }
-      html.push(`<ul>${items.join('')}</ul>`);
-      continue;
-    }
-
-    // Blockquote
-    if (line.trim().startsWith('>')) {
-      const qLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        qLines.push(renderInlineMarkdown(lines[i].trim().replace(/^>\s?/, '')));
-        i++;
-      }
-      html.push(`<blockquote>${qLines.join('<br/>')}</blockquote>`);
-      continue;
-    }
-
-    // Paragraph
-    const pLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !lines[i].startsWith('```') &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
-      !/^\s*[-*]\s+/.test(lines[i])
-    ) {
-      pLines.push(renderInlineMarkdown(lines[i]));
-      i++;
-    }
-    html.push(`<p>${pLines.join('<br/>')}</p>`);
-  }
-
-  return html.join('\n');
+  return md.render(markdown);
 }
 
 /** @deprecated Use renderMarkdownWithMdTopo instead */

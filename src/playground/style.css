@@ -470,13 +470,14 @@ body,
 
 .markdown-doc {
   width: 100%;
-  max-width: 880px;
+  max-width: 980px;
   background: #ffffff;
   color: #0f172a;
   padding: 32px 40px;
   border-radius: 12px;
   box-shadow: 0 8px 28px rgba(15, 23, 42, 0.07);
-  line-height: 1.7;
+  line-height: 1.72;
+  font-size: 14.5px;
 }
 
 .preview-pane.dark .markdown-doc {
@@ -494,7 +495,57 @@ body,
 
 .markdown-doc h2 {
   margin-top: 28px;
-  font-size: 18px;
+  font-size: 19px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  padding-bottom: 6px;
+}
+
+.markdown-doc h3 {
+  margin-top: 22px;
+  font-size: 16px;
+}
+
+.markdown-doc h4 {
+  margin-top: 18px;
+  font-size: 14.5px;
+}
+
+.preview-pane.dark .markdown-doc h1,
+.preview-pane.dark .markdown-doc h2 {
+  border-bottom-color: #334155;
+}
+
+.markdown-doc a {
+  color: var(--ui-accent);
+  text-decoration: none;
+}
+
+.markdown-doc a:hover {
+  text-decoration: underline;
+}
+
+.preview-pane.dark .markdown-doc a {
+  color: #60a5fa;
+}
+
+.markdown-doc hr {
+  border: none;
+  border-top: 1px solid var(--ui-border);
+  margin: 24px 0;
+}
+
+.preview-pane.dark .markdown-doc hr {
+  border-top-color: #334155;
+}
+
+.markdown-doc ul,
+.markdown-doc ol {
+  padding-left: 22px;
+  margin: 10px 0;
+}
+
+.markdown-doc li + li {
+  margin-top: 4px;
 }
 
 .markdown-doc code {
@@ -502,7 +553,29 @@ body,
   padding: 2px 6px;
   border-radius: 4px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.9em;
+  font-size: 0.88em;
+}
+
+.markdown-doc pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 14px 16px;
+  border-radius: 8px;
+  overflow-x: auto;
+  line-height: 1.55;
+  margin: 14px 0;
+}
+
+.preview-pane.dark .markdown-doc pre {
+  background: #020617;
+  border: 1px solid #1e293b;
+}
+
+.markdown-doc pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: 13px;
 }
 
 .markdown-doc blockquote {
@@ -511,6 +584,76 @@ body,
   border-left: 3px solid var(--ui-accent);
   background: rgba(37, 99, 235, 0.07);
   border-radius: 0 6px 6px 0;
+}
+
+.markdown-doc blockquote p:first-child {
+  margin-top: 0;
+}
+
+.markdown-doc blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-doc .md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 16px 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+}
+
+.preview-pane.dark .markdown-doc .md-table-wrap {
+  border-color: #334155;
+}
+
+.markdown-doc table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.62;
+}
+
+.markdown-doc th,
+.markdown-doc td {
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--ui-border);
+  border-right: 1px solid var(--ui-border);
+  vertical-align: top;
+  text-align: left;
+}
+
+.markdown-doc th:last-child,
+.markdown-doc td:last-child {
+  border-right: none;
+}
+
+.markdown-doc tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.markdown-doc thead th {
+  background: #f8fafc;
+  color: #0f172a;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.markdown-doc tbody tr:nth-child(even) {
+  background: #f8fafc80;
+}
+
+.preview-pane.dark .markdown-doc th,
+.preview-pane.dark .markdown-doc td {
+  border-color: #334155;
+}
+
+.preview-pane.dark .markdown-doc thead th {
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.preview-pane.dark .markdown-doc tbody tr:nth-child(even) {
+  background: #1e293b66;
 }
 
 .markdown-doc .mdtopo-diagram {

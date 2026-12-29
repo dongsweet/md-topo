@@ -228,6 +228,33 @@ describe('md-topo orthogonal router & renderer', () => {
       {}
     );
     expect(renderedPlot).toContain('<svg');
+
+    // Verify full GFM table, ordered list, strikethrough, XSS escaping & mdtopo fence together
+    const gfmHtml = renderMarkdownWithMdTopo(`
+### 对比表格
+
+| 对比维度 | 方案 A | 方案 B |
+| :--- | :---: | ---: |
+| **设计哲学** | 软硬协同 | 多云编排 |
+| 状态 | ~~旧版~~ 新版 | \`v1\` |
+
+1. 第一项
+2. 第二项
+
+<script>alert(1)</script>
+
+\`\`\`mdtopo
+a -> b
+\`\`\`
+`);
+    expect(gfmHtml).toContain('<div class="md-table-wrap"><table>');
+    expect(gfmHtml).toContain('<thead>');
+    expect(gfmHtml).toContain('<strong>设计哲学</strong>');
+    expect(gfmHtml).toContain('<s>旧版</s>');
+    expect(gfmHtml).toContain('<ol>');
+    expect(gfmHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(gfmHtml).not.toContain('<script>');
+    expect(gfmHtml).toContain('<svg');
   });
 });
 
