@@ -214,22 +214,30 @@ body,
   text-decoration: underline;
 }
 
-.workspace {
-  flex: 1;
-  display: grid;
-  grid-template-columns: 224px minmax(320px, 38%) 1fr;
-  min-height: 0;
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
-.workspace.sidebar-collapsed {
-  grid-template-columns: 0 minmax(340px, 42%) 1fr;
+.workspace {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .workspace.sidebar-collapsed .doc-sidebar {
   display: none;
 }
 
+.workspace.editor-collapsed .editor-pane,
+.workspace.editor-collapsed .pane-resizer {
+  display: none;
+}
+
 .doc-sidebar {
+  width: 224px;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   background: var(--ui-sidebar-bg);
@@ -384,11 +392,50 @@ body,
 }
 
 .editor-pane {
+  width: var(--editor-width, 38%);
+  min-width: 220px;
+  max-width: 75%;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--ui-border);
   background: var(--ui-code-bg);
   min-height: 0;
+}
+
+.pane-resizer {
+  width: 6px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: var(--ui-panel);
+  border-left: 1px solid var(--ui-border);
+  border-right: 1px solid var(--ui-border);
+  position: relative;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.pane-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background 0.14s ease, height 0.14s ease;
+}
+
+.pane-resizer:hover,
+.pane-resizer.dragging {
+  background: var(--ui-accent-soft);
+  border-color: #93c5fd;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer.dragging::after {
+  background: var(--ui-accent);
+  height: 44px;
 }
 
 .pane-header {
@@ -431,6 +478,8 @@ body,
 }
 
 .preview-pane {
+  flex: 1;
+  min-width: 240px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -705,18 +754,24 @@ body,
 }
 
 @media (max-width: 960px) {
-  .workspace,
-  .workspace.sidebar-collapsed {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto 42% 1fr;
+  .workspace {
+    flex-direction: column;
   }
   .doc-sidebar {
+    width: 100%;
     max-height: 180px;
     border-right: none;
     border-bottom: 1px solid var(--ui-border);
   }
   .editor-pane {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: 42%;
     border-right: none;
     border-bottom: 1px solid var(--ui-border);
+  }
+  .pane-resizer {
+    display: none;
   }
 }

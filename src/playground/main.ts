@@ -17,10 +17,46 @@ import {
   WorkspaceState,
 } from './storage';
 
+const UI_PREFS_KEY = 'md-topo.ui.v1';
+
+interface UiPrefs {
+  sidebarOpen: boolean;
+  editorOpen: boolean;
+  editorWidth: number | null;
+}
+
+function loadUiPrefs(): UiPrefs {
+  try {
+    const raw = window.localStorage.getItem(UI_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<UiPrefs>;
+      return {
+        sidebarOpen: typeof p.sidebarOpen === 'boolean' ? p.sidebarOpen : true,
+        editorOpen: typeof p.editorOpen === 'boolean' ? p.editorOpen : true,
+        editorWidth:
+          typeof p.editorWidth === 'number' && Number.isFinite(p.editorWidth)
+            ? p.editorWidth
+            : null,
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { sidebarOpen: true, editorOpen: true, editorWidth: null };
+}
+
+function saveUiPrefs(prefs: UiPrefs): void {
+  try {
+    window.localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 let workspace: WorkspaceState = loadWorkspace();
+const uiPrefs: UiPrefs = loadUiPrefs();
 let currentTheme: ThemeMode = 'light';
 let showPorts = true;
-let sidebarOpen = true;
 let zoom = 1;
 let lastSvg = '';
 let saveTimer: number | undefined;
@@ -31,7 +67,8 @@ app.innerHTML = `
 <div class="app-shell">
   <header class="topbar">
     <div class="brand-group">
-      <button class="btn btn-icon active" id="btnSidebar" title="展开/收起源码列表">☰ 列表</button>
+      <button class="btn btn-icon active" id="btnSidebar" title="展开/收起左侧源码列表">☰ 列表</button>
+      <button class="btn btn-icon active" id="btnEditor" title="显示/隐藏源码编辑区（纯预览模式）">&lt;/&gt; 源码</button>
       <div class="brand">
         <span class="brand-logo">MT</span>
         <span class="brand-title">md-topo</span>
@@ -74,7 +111,7 @@ app.innerHTML = `
       </div>
     </aside>
 
-    <section class="editor-pane">
+    <section class="editor-pane" id="editorPane">
       <div class="pane-header">
         <span id="editorModeLabel">md-topo 源码（零花括号 · 缩进语法）</span>
         <span>Tab 自动缩进 2 格 · 自动存浏览器本地</span>
@@ -82,6 +119,8 @@ app.innerHTML = `
       <textarea class="editor-textarea" id="editor" spellcheck="false"></textarea>
       <div class="error-banner" id="errorBanner"></div>
     </section>
+
+    <div class="pane-resizer" id="paneResizer" role="separator" aria-orientation="vertical" title="左右拖动调整宽度，双击恢复默认"></div>
 
     <section class="preview-pane" id="previewPane">
       <div class="preview-canvas" id="previewCanvas">
@@ -100,6 +139,9 @@ app.innerHTML = `
 
 const workspaceEl = document.getElementById('workspace')!;
 const btnSidebar = document.getElementById('btnSidebar')!;
+const btnEditor = document.getElementById('btnEditor')!;
+const editorPane = document.getElementById('editorPane')!;
+const paneResizer = document.getElementById('paneResizer')!;
 const docTitleInput = document.getElementById('docTitleInput') as HTMLInputElement;
 const btnModeDsl = document.getElementById('btnModeDsl')!;
 const btnModeMd = document.getElementById('btnModeMd')!;
@@ -309,11 +351,73 @@ function switchActiveMode(mode: DocMode): void {
   renderNow();
 }
 
-// Sidebar toggle
+function applyUiPrefs(): void {
+  workspaceEl.classList.toggle('sidebar-collapsed', !uiPrefs.sidebarOpen);
+  btnSidebar.classList.toggle('active', uiPrefs.sidebarOpen);
+
+  workspaceEl.classList.toggle('editor-collapsed', !uiPrefs.editorOpen);
+  btnEditor.classList.toggle('active', uiPrefs.editorOpen);
+
+  if (uiPrefs.editorWidth !== null) {
+    workspaceEl.style.setProperty('--editor-width', `${uiPrefs.editorWidth}px`);
+  } else {
+    workspaceEl.style.removeProperty('--editor-width');
+  }
+}
+
+// Sidebar & Editor visibility toggles
 btnSidebar.addEventListener('click', () => {
-  sidebarOpen = !sidebarOpen;
-  workspaceEl.classList.toggle('sidebar-collapsed', !sidebarOpen);
-  btnSidebar.classList.toggle('active', sidebarOpen);
+  uiPrefs.sidebarOpen = !uiPrefs.sidebarOpen;
+  applyUiPrefs();
+  saveUiPrefs(uiPrefs);
+});
+
+btnEditor.addEventListener('click', () => {
+  uiPrefs.editorOpen = !uiPrefs.editorOpen;
+  applyUiPrefs();
+  saveUiPrefs(uiPrefs);
+});
+
+// Draggable vertical resizer between editor pane and preview pane
+let isResizing = false;
+
+paneResizer.addEventListener('pointerdown', (e) => {
+  if (!uiPrefs.editorOpen) return;
+  isResizing = true;
+  paneResizer.classList.add('dragging');
+  document.body.classList.add('is-resizing');
+  paneResizer.setPointerCapture(e.pointerId);
+});
+
+paneResizer.addEventListener('pointermove', (e) => {
+  if (!isResizing) return;
+  const wsRect = workspaceEl.getBoundingClientRect();
+  const editorLeft = editorPane.getBoundingClientRect().left;
+  const minW = 220;
+  const maxW = Math.max(minW, wsRect.right - editorLeft - 240);
+  const nextW = Math.round(Math.min(maxW, Math.max(minW, e.clientX - editorLeft)));
+  uiPrefs.editorWidth = nextW;
+  workspaceEl.style.setProperty('--editor-width', `${nextW}px`);
+});
+
+const stopResizing = (e: PointerEvent) => {
+  if (!isResizing) return;
+  isResizing = false;
+  paneResizer.classList.remove('dragging');
+  document.body.classList.remove('is-resizing');
+  if (paneResizer.hasPointerCapture(e.pointerId)) {
+    paneResizer.releasePointerCapture(e.pointerId);
+  }
+  saveUiPrefs(uiPrefs);
+};
+
+paneResizer.addEventListener('pointerup', stopResizing);
+paneResizer.addEventListener('pointercancel', stopResizing);
+
+paneResizer.addEventListener('dblclick', () => {
+  uiPrefs.editorWidth = null;
+  applyUiPrefs();
+  saveUiPrefs(uiPrefs);
 });
 
 // Create new documents
@@ -484,6 +588,7 @@ btnDownloadSvg.addEventListener('click', () => {
 });
 
 // Initialize
+applyUiPrefs();
 syncHeaderAndEditor();
 renderDocList();
 renderNow();
