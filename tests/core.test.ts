@@ -1,4 +1,6 @@
+/// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
+import dslSpecRaw from '../docs/DSL_SPEC.md?raw';
 import {
   layoutDiagram,
   parseDiagram,
@@ -676,6 +678,24 @@ sw_l.top -.[a_link].-> sw_r.top : 跨区摆渡
     // 4. Amber and orange render as distinct colors
     expect(svg).toContain('#d97706');
     expect(svg).toContain('#ea580c');
+  });
+
+  it('validates all complete Few-Shot examples in docs/DSL_SPEC.md render cleanly with zero warnings', () => {
+    const section4 = dslSpecRaw.split('## 4. 标杆示例')[1];
+    expect(section4).toBeDefined();
+
+    const blocks = Array.from(
+      section4.matchAll(/```mdtopo\r?\n([\s\S]*?)```/g)
+    ).map((m) => m[1]);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+
+    for (const block of blocks) {
+      const { spec, svg, layout } = renderMdTopo(block);
+      expect(spec.warnings).toEqual([]);
+      expect(svg).toContain('<svg');
+      expect(svg).toContain('</svg>');
+      expect(layout.edges.length + layout.trunks.length).toBeGreaterThan(0);
+    }
   });
 });
 
