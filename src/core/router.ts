@@ -1288,12 +1288,37 @@ function findPathAStar(
     y2: number
   ): number => {
     let cost = 0;
+    const isH = Math.abs(y1 - y2) < 0.5;
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2);
+    const maxY = Math.max(y1, y2);
+
     for (const g of groups) {
       const in1 =
         x1 >= g.x && x1 <= g.x + g.width && y1 >= g.y && y1 <= g.y + g.height;
       const in2 =
         x2 >= g.x && x2 <= g.x + g.width && y2 >= g.y && y2 <= g.y + g.height;
       if (in1 !== in2) cost += 12;
+
+      // Strongly discourage wires from hugging parallel along a group's dashed border
+      if (isH) {
+        const overlapsX = maxX > g.x - 4 && minX < g.x + g.width + 4;
+        if (
+          overlapsX &&
+          (Math.abs(y1 - g.y) < 14 || Math.abs(y1 - (g.y + g.height)) < 14)
+        ) {
+          cost += 260;
+        }
+      } else {
+        const overlapsY = maxY > g.y - 4 && minY < g.y + g.height + 4;
+        if (
+          overlapsY &&
+          (Math.abs(x1 - g.x) < 14 || Math.abs(x1 - (g.x + g.width)) < 14)
+        ) {
+          cost += 260;
+        }
+      }
     }
     return cost;
   };
@@ -1436,13 +1461,63 @@ function fallbackRoute(from: PlacedPort, to: PlacedPort): Point[] {
   ]);
 }
 
+function rectOverlapsRect(a: Rect, b: Rect): boolean {
+  return (
+    a.x < b.x + b.w &&
+    a.x + a.w > b.x &&
+    a.y < b.y + b.h &&
+    a.y + a.h > b.y
+  );
+}
+
 function pickLabelPosition(
   points: Point[],
   fromNode: PlacedNode,
+  labelText: string,
   obstacles: Rect[],
+  groups: PlacedGroup[],
   existingLabels: Point[]
 ): Point | undefined {
   if (points.length < 2) return undefined;
+
+  const halfW = (estimateTextWidth(labelText, 11.5) + 14) / 2;
+  const halfH = 10;
+
+  const boxHitsObstacle = (cx: number, cy: number): boolean => {
+    const labelBox: Rect = {
+      x: cx - halfW,
+      y: cy - halfH,
+      w: halfW * 2,
+      h: halfH * 2,
+    };
+    // Shrink inflated wire-routing obstacle pad (7px -> 2px) so snug clear label gaps aren't falsely rejected
+    return obstacles.some((r) =>
+      rectOverlapsRect(labelBox, {
+        x: r.x + 5,
+        y: r.y + 5,
+        w: Math.max(1, r.w - 10),
+        h: Math.max(1, r.h - 10),
+      })
+    );
+  };
+
+  const boxTouchesGroupBorder = (cx: number, cy: number): boolean => {
+    const x1 = cx - halfW;
+    const x2 = cx + halfW;
+    const y1 = cy - halfH;
+    const y2 = cy + halfH;
+    for (const g of groups) {
+      const horizOverlap = x2 > g.x - 2 && x1 < g.x + g.width + 2;
+      const vertOverlap = y2 > g.y - 2 && y1 < g.y + g.height + 2;
+      if (horizOverlap && ((y1 <= g.y && y2 >= g.y) || (y1 <= g.y + g.height && y2 >= g.y + g.height))) {
+        return true;
+      }
+      if (vertOverlap && ((x1 <= g.x && x2 >= g.x) || (x1 <= g.x + g.width && x2 >= g.x + g.width))) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   type Seg = { a: Point; b: Point; len: number; index: number };
   const segs: Seg[] = [];
@@ -1450,7 +1525,7 @@ function pickLabelPosition(
     const a = points[i];
     const b = points[i + 1];
     const len = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
-    if (len >= 10) {
+    if (len >= 8) {
       segs.push({ a, b, len, index: i });
     }
   }
@@ -1468,7 +1543,7 @@ function pickLabelPosition(
         x: (firstLong.a.x + firstLong.b.x) / 2,
         y: (firstLong.a.y + firstLong.b.y) / 2,
       };
-      if (!obstacles.some((r) => pointInRect(candidate.x, candidate.y, r))) {
+      if (!boxHitsObstacle(candidate.x, candidate.y)) {
         return candidate;
       }
     }
@@ -1479,11 +1554,18 @@ function pickLabelPosition(
 
   for (const s of segs) {
     const mid = { x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2 };
-    const hitsObstacle = obstacles.some((r) => pointInRect(mid.x, mid.y, r));
-    if (hitsObstacle) continue;
+    if (obstacles.some((r) => pointInRect(mid.x, mid.y, r))) continue;
 
     const isHorizontal = Math.abs(s.a.y - s.b.y) < 1;
     let score = s.len + (isHorizontal ? 16 : 0);
+
+    // Strongly prefer positions where the entire label pill clears all node/badge boxes
+    if (boxHitsObstacle(mid.x, mid.y)) {
+      score -= 420;
+    }
+    if (boxTouchesGroupBorder(mid.x, mid.y)) {
+      score -= 80;
+    }
 
     for (const prev of existingLabels) {
       const d = Math.hypot(prev.x - mid.x, prev.y - mid.y);
@@ -1571,8 +1653,8 @@ function routeCorridorZBends(
     const fp = pe.from.port;
     const tp = pe.to.port;
 
-    // Horizontal corridor Z-bend (top <-> bottom, non-straight)
-    if (fp.dx === 0 && tp.dx === 0 && Math.abs(fp.x - tp.x) >= 1) {
+    // Horizontal corridor Z-bend (top <-> bottom, non-straight; <= 1px handled by straight aligned path)
+    if (fp.dx === 0 && tp.dx === 0 && Math.abs(fp.x - tp.x) > 1) {
       const topToBottom =
         fp.side === 'bottom' &&
         tp.side === 'top' &&
@@ -1634,8 +1716,8 @@ function routeCorridorZBends(
       }
     }
 
-    // Vertical corridor Z-bend (left <-> right, non-straight)
-    if (fp.dy === 0 && tp.dy === 0 && Math.abs(fp.y - tp.y) >= 1) {
+    // Vertical corridor Z-bend (left <-> right, non-straight; <= 1px handled by straight aligned path)
+    if (fp.dy === 0 && tp.dy === 0 && Math.abs(fp.y - tp.y) > 1) {
       const leftToRight =
         fp.side === 'right' &&
         tp.side === 'left' &&
@@ -1732,13 +1814,74 @@ function routeCorridorZBends(
       const safeMax = Math.min(...ordered.map((c) => c.corridorMax)) - MIN_STUB_MARGIN;
       if (safeMax < safeMin) continue;
 
+      // Avoid hugging any group's dashed border along this cluster's span!
+      // Subtract ±16px bands around overlapping group borders and prefer clean open gutters outside groups.
+      const clusterSpanMin = Math.min(...ordered.map((c) => c.spanMin));
+      const clusterSpanMax = Math.max(...ordered.map((c) => c.spanMax));
+      const BORDER_PAD = 16;
+
+      const blockedBands: [number, number][] = [];
+      const groupInteriors: [number, number][] = [];
+      for (const g of groups) {
+        const gPerpMin = isHorizontal ? g.x : g.y;
+        const gPerpMax = isHorizontal ? g.x + g.width : g.y + g.height;
+        if (clusterSpanMax < gPerpMin - 8 || clusterSpanMin > gPerpMax + 8) {
+          continue;
+        }
+        const b1 = isHorizontal ? g.y : g.x;
+        const b2 = isHorizontal ? g.y + g.height : g.x + g.width;
+        blockedBands.push([b1 - BORDER_PAD, b1 + BORDER_PAD]);
+        blockedBands.push([b2 - BORDER_PAD, b2 + BORDER_PAD]);
+        groupInteriors.push([b1, b2]);
+      }
+
+      // Compute clear sub-intervals inside [safeMin, safeMax]
+      let freeIntervals: [number, number][] = [[safeMin, safeMax]];
+      for (const [bl, bh] of blockedBands) {
+        const next: [number, number][] = [];
+        for (const [fl, fh] of freeIntervals) {
+          if (bh <= fl || bl >= fh) {
+            next.push([fl, fh]);
+          } else {
+            if (bl > fl) next.push([fl, bl]);
+            if (bh < fh) next.push([bh, fh]);
+          }
+        }
+        freeIntervals = next;
+      }
+
       const count = ordered.length;
-      const usable = safeMax - safeMin;
+      const neededSpan = count <= 1 ? 0 : (count - 1) * 10;
+      const defaultCenter = (safeMin + safeMax) / 2;
+
+      let chosenMin = safeMin;
+      let chosenMax = safeMax;
+
+      const viable = freeIntervals.filter(([fl, fh]) => fh - fl >= neededSpan);
+      if (viable.length > 0) {
+        const insideAnyGroup = (coord: number) =>
+          groupInteriors.some(([il, ih]) => coord > il && coord < ih);
+        // Prefer open gutters completely outside groups; break ties by widest / closest to center
+        viable.sort((a, b) => {
+          const midA = (a[0] + a[1]) / 2;
+          const midB = (b[0] + b[1]) / 2;
+          const outA = insideAnyGroup(midA) ? 0 : 1;
+          const outB = insideAnyGroup(midB) ? 0 : 1;
+          if (outA !== outB) return outB - outA;
+          const wDiff = (b[1] - b[0]) - (a[1] - a[0]);
+          if (Math.abs(wDiff) > 12) return wDiff;
+          return Math.abs(midA - defaultCenter) - Math.abs(midB - defaultCenter);
+        });
+        chosenMin = viable[0][0];
+        chosenMax = viable[0][1];
+      }
+
+      const usable = chosenMax - chosenMin;
       const step =
         count <= 1
           ? 0
           : Math.min(TRACK_GAP, Math.max(9, usable / Math.max(1, count - 1)));
-      const center = (safeMin + safeMax) / 2;
+      const center = (chosenMin + chosenMax) / 2;
       const start = center - ((count - 1) * step) / 2;
 
       for (let i = 0; i < count; i++) {
@@ -1777,7 +1920,14 @@ function routeCorridorZBends(
         }
 
         const labelPos = c.pe.spec.label
-          ? pickLabelPosition(points, c.pe.from.node, obstacles, labelPositions)
+          ? pickLabelPosition(
+              points,
+              c.pe.from.node,
+              c.pe.spec.label,
+              obstacles,
+              groups,
+              labelPositions
+            )
           : undefined;
         if (labelPos) labelPositions.push(labelPos);
 
@@ -2054,13 +2204,29 @@ export function routeDiagram(
   for (const g of groups) {
     const badgeW = estimateTextWidth(g.title, 12) + 20;
     rawXs.push(
-      g.x - 16,
-      g.x + 14,
+      g.x - 20,
       g.x + badgeW + 24,
-      g.x + g.width - 14,
-      g.x + g.width + 16
+      g.x + g.width + 20
     );
-    rawYs.push(g.y - 16, g.y + 42, g.y + g.height - 14, g.y + g.height + 16);
+    rawYs.push(g.y - 20, g.y + 42, g.y + g.height + 20);
+  }
+
+  // Add clean inter-group corridor centerlines between adjacent groups
+  for (let i = 0; i < groups.length; i++) {
+    for (let j = i + 1; j < groups.length; j++) {
+      const a = groups[i];
+      const b = groups[j];
+      if (a.x + a.width < b.x - 16) {
+        rawXs.push((a.x + a.width + b.x) / 2);
+      } else if (b.x + b.width < a.x - 16) {
+        rawXs.push((b.x + b.width + a.x) / 2);
+      }
+      if (a.y + a.height < b.y - 16) {
+        rawYs.push((a.y + a.height + b.y) / 2);
+      } else if (b.y + b.height < a.y - 16) {
+        rawYs.push((b.y + b.height + a.y) / 2);
+      }
+    }
   }
 
   // Multi-track parallel lanes inside open gaps between node bands
@@ -2144,13 +2310,13 @@ export function routeDiagram(
     const { s, e } = stubs[idx];
 
     const alignedV =
-      Math.abs(pe.from.port.x - pe.to.port.x) < 0.25 &&
+      Math.abs(pe.from.port.x - pe.to.port.x) <= 1.0 &&
       pe.from.port.dx === 0 &&
       pe.to.port.dx === 0 &&
       Math.sign(pe.to.port.y - pe.from.port.y) === pe.from.port.dy &&
       Math.sign(pe.from.port.y - pe.to.port.y) === pe.to.port.dy;
     const alignedH =
-      Math.abs(pe.from.port.y - pe.to.port.y) < 0.25 &&
+      Math.abs(pe.from.port.y - pe.to.port.y) <= 1.0 &&
       pe.from.port.dy === 0 &&
       pe.to.port.dy === 0 &&
       Math.sign(pe.to.port.x - pe.from.port.x) === pe.from.port.dx &&
@@ -2161,10 +2327,19 @@ export function routeDiagram(
       (alignedV || alignedH) &&
       !obstacles.some((r) => segmentHitsRect(s.x, s.y, e.x, e.y, r))
     ) {
-      points = [
-        { x: pe.from.port.x, y: pe.from.port.y },
-        { x: pe.to.port.x, y: pe.to.port.y },
-      ];
+      if (alignedV) {
+        const snapX = Math.round(((pe.from.port.x + pe.to.port.x) / 2) * 10) / 10;
+        points = [
+          { x: snapX, y: pe.from.port.y },
+          { x: snapX, y: pe.to.port.y },
+        ];
+      } else {
+        const snapY = Math.round(((pe.from.port.y + pe.to.port.y) / 2) * 10) / 10;
+        points = [
+          { x: pe.from.port.x, y: snapY },
+          { x: pe.to.port.x, y: snapY },
+        ];
+      }
     } else {
       const startIx = nearestIndex(xs, s.x);
       const startIy = nearestIndex(ys, s.y);
@@ -2212,7 +2387,14 @@ export function routeDiagram(
     }
 
     const labelPos = pe.spec.label
-      ? pickLabelPosition(points, pe.from.node, obstacles, labelPositions)
+      ? pickLabelPosition(
+          points,
+          pe.from.node,
+          pe.spec.label,
+          obstacles,
+          groups,
+          labelPositions
+        )
       : undefined;
     if (labelPos) labelPositions.push(labelPos);
 

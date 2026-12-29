@@ -622,6 +622,61 @@ azure.right <-[dci]-> oci.left : AI WAN
     expect(y1).toBeLessThan(grp.y);
     expect(y2).toBeLessThan(grp.y);
   });
+
+  it('keeps inter-group wires clear of dashed group borders, expands wired compact gaps, and distinguishes amber vs orange', () => {
+    const { layout, svg } = renderMdTopo(`
+link a_link: 金琥珀 (amber, dashed)
+link o_link: 亮橙色 (orange, dashed)
+link mgmt: 管理面 (blue)
+
+row:
+  group 左侧区 (green, compact):
+    row: top_l
+    row: sw_l
+    row: n1, n2
+  col:
+    group mid_zone "中间区" (blue):
+      row: m1, m2
+    row: fw_mid
+  group 右侧区 (blue, compact):
+    row: top_r
+    row: sw_r
+
+top_l.bottom -[mgmt]-> sw_l.top : 入口链路
+n1.bottom <-.[o_link].-> n2.bottom : 底层回环
+fw_mid.left -[mgmt]-> sw_l.right : 左侧管理
+fw_mid.right -[mgmt]-> sw_r.left : 右侧管理
+sw_l.top -.[a_link].-> sw_r.top : 跨区摆渡
+`);
+
+    const midZone = layout.groups.find((g) => g.id === 'mid_zone')!;
+    const leftZone = layout.groups.find((g) => g.title === '左侧区')!;
+
+    // 1. Inter-group vertical Z-bends must stay >= 14px clear of mid_zone's left & right dashed borders
+    const leftMgmt = layout.edges.find((e) => e.spec.label === '左侧管理')!;
+    const rightMgmt = layout.edges.find((e) => e.spec.label === '右侧管理')!;
+    const getVertX = (pts: { x: number; y: number }[]) =>
+      pts.find((p, i) => i < pts.length - 1 && Math.abs(p.x - pts[i + 1].x) < 0.5)!.x;
+
+    expect(Math.abs(getVertX(leftMgmt.points) - midZone.x)).toBeGreaterThanOrEqual(14);
+    expect(
+      Math.abs(getVertX(rightMgmt.points) - (midZone.x + midZone.width))
+    ).toBeGreaterThanOrEqual(14);
+
+    // 2. Wired compact rows expand >= 40px so labeled arrows have comfortable breathing room
+    const topL = layout.nodes.get('top_l')!;
+    const swL = layout.nodes.get('sw_l')!;
+    expect(swL.y - (topL.y + topL.height)).toBeGreaterThanOrEqual(40);
+
+    // 3. Bottom-to-bottom U-turn inside a group sits cleanly inside the group's bottom border
+    const uturn = layout.edges.find((e) => e.spec.label === '底层回环')!;
+    const maxUturnY = Math.max(...uturn.points.map((p) => p.y));
+    expect(leftZone.y + leftZone.height - maxUturnY).toBeGreaterThanOrEqual(14);
+
+    // 4. Amber and orange render as distinct colors
+    expect(svg).toContain('#d97706');
+    expect(svg).toContain('#ea580c');
+  });
 });
 
 describe('playground localStorage workspace storage', () => {

@@ -580,6 +580,62 @@ function collectSubtreeNodes(item: LayoutItem, cache: WeakMap<LayoutItem, Set<st
   return set;
 }
 
+function directEdgesBetween(
+  a: LayoutItem,
+  b: LayoutItem,
+  edges: DiagramSpec['edges'],
+  cache: WeakMap<LayoutItem, Set<string>>
+): { count: number; hasLabel: boolean } {
+  if (edges.length === 0) return { count: 0, hasLabel: false };
+  const setA = collectSubtreeNodes(a, cache);
+  const setB = collectSubtreeNodes(b, cache);
+  if (setA.size === 0 || setB.size === 0) return { count: 0, hasLabel: false };
+
+  let count = 0;
+  let hasLabel = false;
+  for (const e of edges) {
+    const ab = setA.has(e.from.nodeId) && setB.has(e.to.nodeId);
+    const ba = setB.has(e.from.nodeId) && setA.has(e.to.nodeId);
+    if (ab || ba) {
+      count += 1;
+      if (e.label) hasLabel = true;
+    }
+  }
+  return { count, hasLabel };
+}
+
+function hasBottomUTurnEdge(
+  items: LayoutItem[],
+  edges: DiagramSpec['edges'],
+  cache: WeakMap<LayoutItem, Set<string>>
+): { found: boolean; hasLabel: boolean } {
+  // Check the bottom-most non-bus child of a group for bottom-to-bottom U-turn edges
+  const lastContent = [...items].reverse().find((it) => it.kind !== 'bus' && it.kind !== 'spacer');
+  if (!lastContent) return { found: false, hasLabel: false };
+  const bottomNodes = collectSubtreeNodes(lastContent, cache);
+  if (bottomNodes.size < 2) return { found: false, hasLabel: false };
+
+  const isBottom = (p?: string) => {
+    const k = p?.toLowerCase();
+    return k === 'bottom' || k === 'b';
+  };
+
+  let found = false;
+  let hasLabel = false;
+  for (const e of edges) {
+    if (
+      bottomNodes.has(e.from.nodeId) &&
+      bottomNodes.has(e.to.nodeId) &&
+      isBottom(e.from.port) &&
+      isBottom(e.to.port)
+    ) {
+      found = true;
+      if (e.label) hasLabel = true;
+    }
+  }
+  return { found, hasLabel };
+}
+
 function countBridgingTrunks(
   a: LayoutItem,
   b: LayoutItem,
@@ -801,7 +857,13 @@ export function layoutDiagram(
     if (prev.kind === 'bus' || next.kind === 'bus') {
       return BUS_MARGIN_Y;
     }
-    const baseGap = inCompact ? COMPACT_ROW_GAP : ROW_GAP;
+    let baseGap = inCompact ? COMPACT_ROW_GAP : ROW_GAP;
+    if (inCompact) {
+      const direct = directEdgesBetween(prev, next, spec.edges, subtreeCache);
+      if (direct.count > 0) {
+        baseGap = direct.hasLabel ? 46 : 36;
+      }
+    }
     const bridges = countBridgingTrunks(prev, next, spec.trunks, subtreeCache);
     if (bridges >= 2) {
       return Math.max(baseGap, 46 + (bridges - 1) * BUS_LANE_GAP);
@@ -815,11 +877,17 @@ export function layoutDiagram(
     siblingCount: number,
     inCompact: boolean
   ): number => {
-    const baseGap = inCompact
+    let baseGap = inCompact
       ? COMPACT_COL_GAP
       : siblingCount >= 5
         ? DENSE_ROW_COL_GAP
         : COL_GAP;
+    if (inCompact) {
+      const direct = directEdgesBetween(prev, next, spec.edges, subtreeCache);
+      if (direct.count > 0) {
+        baseGap = direct.hasLabel ? 64 : 36;
+      }
+    }
     const bridges = countBridgingTrunks(prev, next, spec.trunks, subtreeCache);
     if (bridges >= 2) {
       return Math.max(baseGap, 52 + (bridges - 1) * BUS_LANE_GAP);
@@ -881,12 +949,28 @@ export function layoutDiagram(
         const c = childSizes[i]!;
         totalW += c.width;
         if (i > 0) {
-          totalW += horizontalGapBetween(
+          let gap = horizontalGapBetween(
             item.items[i - 1],
             item.items[i],
             n,
             inCompact
           );
+          // Keep symmetric spacer rows (e.g. `row: sslvpn, fw, _`) dead-centered even in compact mode
+          if (item.items[i].kind === 'spacer' || item.items[i - 1].kind === 'spacer') {
+            const mirrorIdx = n - i;
+            if (mirrorIdx >= 1 && mirrorIdx < n) {
+              gap = Math.max(
+                gap,
+                horizontalGapBetween(
+                  item.items[mirrorIdx - 1],
+                  item.items[mirrorIdx],
+                  n,
+                  inCompact
+                )
+              );
+            }
+          }
+          totalW += gap;
         }
         maxH = Math.max(maxH, c.height);
       }
@@ -937,7 +1021,10 @@ export function layoutDiagram(
     const nextGridW = groupGridWidths.get(item) ?? gridCellW;
     const padX = groupCompact ? COMPACT_GROUP_PAD_X : GROUP_PAD_X;
     const padTop = groupCompact ? COMPACT_GROUP_PAD_TOP : GROUP_PAD_TOP;
-    const padBottom = groupCompact ? COMPACT_GROUP_PAD_BOTTOM : GROUP_PAD_BOTTOM;
+    const uturn = hasBottomUTurnEdge(item.items, spec.edges, subtreeCache);
+    const uturnExtra = uturn.found ? (uturn.hasLabel ? 34 : 24) : 0;
+    const padBottom =
+      (groupCompact ? COMPACT_GROUP_PAD_BOTTOM : GROUP_PAD_BOTTOM) + uturnExtra;
     const innerCol: LayoutItem = { kind: 'col', items: item.items };
     const innerSz = measureItem(innerCol, groupCompact, nextGridW);
     const titleMinW = estimateTextWidth(item.title, 13) + 40;
@@ -1038,9 +1125,22 @@ export function layoutDiagram(
           inCompact
         );
         if (i < n - 1) {
-          curX +=
-            cSz.width +
-            horizontalGapBetween(child, item.items[i + 1], n, inCompact);
+          let gap = horizontalGapBetween(child, item.items[i + 1], n, inCompact);
+          if (child.kind === 'spacer' || item.items[i + 1].kind === 'spacer') {
+            const mirrorLeft = n - 2 - i;
+            if (mirrorLeft >= 0 && mirrorLeft < n - 1) {
+              gap = Math.max(
+                gap,
+                horizontalGapBetween(
+                  item.items[mirrorLeft],
+                  item.items[mirrorLeft + 1],
+                  n,
+                  inCompact
+                )
+              );
+            }
+          }
+          curX += cSz.width + gap;
         }
       }
       return;
