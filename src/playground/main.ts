@@ -23,6 +23,8 @@ interface UiPrefs {
   sidebarOpen: boolean;
   editorOpen: boolean;
   editorWidth: number | null;
+  showPorts: boolean;
+  theme: ThemeMode;
 }
 
 function loadUiPrefs(): UiPrefs {
@@ -37,12 +39,20 @@ function loadUiPrefs(): UiPrefs {
           typeof p.editorWidth === 'number' && Number.isFinite(p.editorWidth)
             ? p.editorWidth
             : null,
+        showPorts: typeof p.showPorts === 'boolean' ? p.showPorts : true,
+        theme: p.theme === 'dark' ? 'dark' : 'light',
       };
     }
   } catch {
     // Ignore storage read errors
   }
-  return { sidebarOpen: true, editorOpen: true, editorWidth: null };
+  return {
+    sidebarOpen: true,
+    editorOpen: true,
+    editorWidth: null,
+    showPorts: true,
+    theme: 'light',
+  };
 }
 
 function saveUiPrefs(prefs: UiPrefs): void {
@@ -55,8 +65,8 @@ function saveUiPrefs(prefs: UiPrefs): void {
 
 let workspace: WorkspaceState = loadWorkspace();
 const uiPrefs: UiPrefs = loadUiPrefs();
-let currentTheme: ThemeMode = 'light';
-let showPorts = true;
+let currentTheme: ThemeMode = uiPrefs.theme;
+let showPorts = uiPrefs.showPorts;
 let zoom = 1;
 let lastSvg = '';
 let saveTimer: number | undefined;
@@ -89,7 +99,8 @@ app.innerHTML = `
       <button class="btn active" id="btnPorts" title="切换显示/隐藏节点边缘的端口名">端口标签：开</button>
       <button class="btn" id="btnTheme" title="切换浅色/深色主题">浅色主题</button>
       <button class="btn" id="btnCopySvg">复制 SVG</button>
-      <button class="btn btn-primary" id="btnDownloadSvg">导出 SVG</button>
+      <button class="btn" id="btnDownloadSvg">导出 SVG</button>
+      <button class="btn btn-primary" id="btnDownloadPng" title="导出 2× 高清 PNG 图片">导出 PNG</button>
     </div>
   </header>
 
@@ -163,6 +174,7 @@ const btnPorts = document.getElementById('btnPorts')!;
 const btnTheme = document.getElementById('btnTheme')!;
 const btnCopySvg = document.getElementById('btnCopySvg')!;
 const btnDownloadSvg = document.getElementById('btnDownloadSvg')!;
+const btnDownloadPng = document.getElementById('btnDownloadPng')!;
 const btnZoomIn = document.getElementById('btnZoomIn')!;
 const btnZoomOut = document.getElementById('btnZoomOut')!;
 const btnZoomReset = document.getElementById('btnZoomReset')!;
@@ -188,14 +200,20 @@ function schedulePersist(): void {
   }, 240);
 }
 
+function syncExportButtons(): void {
+  const hasSvg = Boolean(lastSvg);
+  btnCopySvg.toggleAttribute('disabled', !hasSvg);
+  btnDownloadSvg.toggleAttribute('disabled', !hasSvg);
+  btnDownloadPng.toggleAttribute('disabled', !hasSvg);
+}
+
 function syncHeaderAndEditor(): void {
   const active = getActiveDoc(workspace);
   docTitleInput.value = active.name;
   editor.value = active.content;
   btnModeDsl.classList.toggle('active', active.mode === 'dsl');
   btnModeMd.classList.toggle('active', active.mode === 'markdown');
-  btnCopySvg.toggleAttribute('disabled', active.mode !== 'dsl');
-  btnDownloadSvg.toggleAttribute('disabled', active.mode !== 'dsl');
+  syncExportButtons();
 }
 
 function renderDocList(): void {
@@ -290,6 +308,149 @@ function updateZoom(): void {
   }
 }
 
+function sanitizeFilename(name: string, fallback: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, '_').trim() || fallback;
+}
+
+function downloadSvgString(svg: string, filenameBase: string): void {
+  const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${filenameBase}.svg`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function parseSvgDimensions(svg: string): { width: number; height: number } {
+  const wMatch = svg.match(/\bwidth="(\d+(?:\.\d+)?)"/);
+  const hMatch = svg.match(/\bheight="(\d+(?:\.\d+)?)"/);
+  if (wMatch && hMatch) {
+    return { width: Number(wMatch[1]), height: Number(hMatch[1]) };
+  }
+  const vbMatch = svg.match(/\bviewBox="[^"]*?\s(\d+(?:\.\d+)?)\s(\d+(?:\.\d+)?)"/);
+  if (vbMatch) {
+    return { width: Number(vbMatch[1]), height: Number(vbMatch[2]) };
+  }
+  return { width: 1200, height: 800 };
+}
+
+async function downloadPngFromSvg(
+  svg: string,
+  filenameBase: string,
+  theme: ThemeMode
+): Promise<void> {
+  const { width, height } = parseSvgDimensions(svg);
+  // Use 2x Retina scale while clamping max canvas dimension safely within browser limits
+  const maxDim = Math.max(width, height);
+  const scale = maxDim > 4096 ? Math.max(1, 8192 / maxDim) : 2;
+  const cw = Math.round(width * scale);
+  const ch = Math.round(height * scale);
+
+  const svgWithXmlns = svg.includes('xmlns=')
+    ? svg
+    : svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+  const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgWithXmlns)}`;
+
+  const img = new Image();
+  img.decoding = 'async';
+
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('SVG 渲染为图片失败'));
+    img.src = dataUrl;
+  });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('当前浏览器不支持 Canvas 2D 导出');
+  }
+
+  ctx.fillStyle = theme === 'dark' ? '#0f172a' : '#ffffff';
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.scale(scale, scale);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), 'image/png')
+  );
+  if (!blob) {
+    throw new Error('生成 PNG 数据失败');
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${filenameBase}.png`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function enhanceMarkdownDiagrams(): void {
+  const active = getActiveDoc(workspace);
+  const baseName = sanitizeFilename(active.name, active.id);
+  const diagrams = svgStage.querySelectorAll<HTMLElement>('.mdtopo-diagram');
+
+  let firstSvg = '';
+  diagrams.forEach((box, idx) => {
+    const svgEl = box.querySelector('svg');
+    if (!svgEl) return;
+    const svgMarkup = svgEl.outerHTML;
+    if (!firstSvg) firstSvg = svgMarkup;
+
+    const suffix = diagrams.length > 1 ? `_${idx + 1}` : '';
+    const fileBase = `${baseName}${suffix}`;
+
+    const bar = document.createElement('div');
+    bar.className = 'mdtopo-diagram-actions';
+
+    const pngBtn = document.createElement('button');
+    pngBtn.type = 'button';
+    pngBtn.className = 'btn btn-xs';
+    pngBtn.textContent = '导出 PNG';
+    pngBtn.addEventListener('click', async () => {
+      try {
+        await downloadPngFromSvg(svgMarkup, fileBase, currentTheme);
+      } catch (err) {
+        alert(err instanceof Error ? err.message : String(err));
+      }
+    });
+
+    const svgBtn = document.createElement('button');
+    svgBtn.type = 'button';
+    svgBtn.className = 'btn btn-xs';
+    svgBtn.textContent = '导出 SVG';
+    svgBtn.addEventListener('click', () => {
+      downloadSvgString(svgMarkup, fileBase);
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-xs';
+    copyBtn.textContent = '复制 SVG';
+    copyBtn.addEventListener('click', async () => {
+      const ok = await copyTextWithFallback(svgMarkup);
+      if (ok) {
+        copyBtn.textContent = '已复制 ✓';
+        setTimeout(() => {
+          copyBtn.textContent = '复制 SVG';
+        }, 1200);
+      }
+    });
+
+    bar.appendChild(copyBtn);
+    bar.appendChild(svgBtn);
+    bar.appendChild(pngBtn);
+    box.appendChild(bar);
+  });
+
+  lastSvg = firstSvg;
+  syncExportButtons();
+}
+
 function renderNow(): void {
   const active = getActiveDoc(workspace);
   const source = editor.value;
@@ -305,7 +466,7 @@ function renderNow(): void {
     });
     svgStage.style.transform = 'none';
     svgStage.innerHTML = `<article class="markdown-doc">${html}</article>`;
-    lastSvg = '';
+    enhanceMarkdownDiagrams();
     return;
   }
 
@@ -320,6 +481,7 @@ function renderNow(): void {
     lastSvg = svg;
     svgStage.innerHTML = svg;
     updateZoom();
+    syncExportButtons();
     errorBanner.classList.remove('visible');
   } catch (err) {
     errorBanner.textContent = err instanceof Error ? err.message : String(err);
@@ -357,6 +519,10 @@ function applyUiPrefs(): void {
 
   workspaceEl.classList.toggle('editor-collapsed', !uiPrefs.editorOpen);
   btnEditor.classList.toggle('active', uiPrefs.editorOpen);
+
+  btnPorts.textContent = showPorts ? '端口标签：开' : '端口标签：关';
+  btnPorts.classList.toggle('active', showPorts);
+  btnTheme.textContent = currentTheme === 'light' ? '浅色主题' : '深色主题';
 
   if (uiPrefs.editorWidth !== null) {
     workspaceEl.style.setProperty('--editor-width', `${uiPrefs.editorWidth}px`);
@@ -507,14 +673,17 @@ editor.addEventListener('input', () => {
 
 btnPorts.addEventListener('click', () => {
   showPorts = !showPorts;
-  btnPorts.textContent = showPorts ? '端口标签：开' : '端口标签：关';
-  btnPorts.classList.toggle('active', showPorts);
+  uiPrefs.showPorts = showPorts;
+  applyUiPrefs();
+  saveUiPrefs(uiPrefs);
   renderNow();
 });
 
 btnTheme.addEventListener('click', () => {
   currentTheme = currentTheme === 'light' ? 'dark' : 'light';
-  btnTheme.textContent = currentTheme === 'light' ? '浅色主题' : '深色主题';
+  uiPrefs.theme = currentTheme;
+  applyUiPrefs();
+  saveUiPrefs(uiPrefs);
   renderNow();
 });
 
@@ -577,14 +746,23 @@ btnCopySvg.addEventListener('click', async () => {
 btnDownloadSvg.addEventListener('click', () => {
   if (!lastSvg) return;
   const active = getActiveDoc(workspace);
-  const safeName = active.name.replace(/[\\/:*?"<>|]/g, '_') || active.id;
-  const blob = new Blob([lastSvg], { type: 'image/svg+xml;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${safeName}.svg`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const safeName = sanitizeFilename(active.name, active.id);
+  downloadSvgString(lastSvg, safeName);
+});
+
+btnDownloadPng.addEventListener('click', async () => {
+  if (!lastSvg) return;
+  const active = getActiveDoc(workspace);
+  const safeName = sanitizeFilename(active.name, active.id);
+  const oldText = btnDownloadPng.textContent;
+  btnDownloadPng.textContent = '导出中…';
+  try {
+    await downloadPngFromSvg(lastSvg, safeName, currentTheme);
+  } catch (err) {
+    alert(err instanceof Error ? err.message : String(err));
+  } finally {
+    btnDownloadPng.textContent = oldText;
+  }
 });
 
 // Initialize
