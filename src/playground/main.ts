@@ -429,16 +429,43 @@ btnZoomReset.addEventListener('click', () => {
   updateZoom();
 });
 
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy copy
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  ta.style.pointerEvents = 'none';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
 btnCopySvg.addEventListener('click', async () => {
   if (!lastSvg) return;
-  try {
-    await navigator.clipboard.writeText(lastSvg);
+  const ok = await copyTextWithFallback(lastSvg);
+  if (ok) {
     const old = btnCopySvg.textContent;
     btnCopySvg.textContent = '已复制 ✓';
     setTimeout(() => {
       btnCopySvg.textContent = old;
     }, 1400);
-  } catch {
+  } else {
     alert('当前环境不支持剪贴板写入，请使用导出 SVG 按钮。');
   }
 });
