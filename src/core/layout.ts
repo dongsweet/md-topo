@@ -875,7 +875,8 @@ export function layoutDiagram(
     prev: LayoutItem,
     next: LayoutItem,
     siblingCount: number,
-    inCompact: boolean
+    inCompact: boolean,
+    inGrid = false
   ): number => {
     let baseGap = inCompact
       ? COMPACT_COL_GAP
@@ -884,7 +885,8 @@ export function layoutDiagram(
         : COL_GAP;
     if (inCompact) {
       const direct = directEdgesBetween(prev, next, spec.edges, subtreeCache);
-      if (direct.count > 0) {
+      // Inside explicit `grid:`, preserve strict uniform column alignment unless a labeled edge needs room
+      if (direct.count > 0 && (!inGrid || direct.hasLabel)) {
         baseGap = direct.hasLabel ? 64 : 36;
       }
     }
@@ -945,6 +947,7 @@ export function layoutDiagram(
       }
       let totalW = 0;
       let maxH = 0;
+      const inGrid = gridCellW !== undefined;
       for (let i = 0; i < n; i++) {
         const c = childSizes[i]!;
         totalW += c.width;
@@ -953,7 +956,8 @@ export function layoutDiagram(
             item.items[i - 1],
             item.items[i],
             n,
-            inCompact
+            inCompact,
+            inGrid
           );
           // Keep symmetric spacer rows (e.g. `row: sslvpn, fw, _`) dead-centered even in compact mode
           if (item.items[i].kind === 'spacer' || item.items[i - 1].kind === 'spacer') {
@@ -965,7 +969,8 @@ export function layoutDiagram(
                   item.items[mirrorIdx - 1],
                   item.items[mirrorIdx],
                   n,
-                  inCompact
+                  inCompact,
+                  inGrid
                 )
               );
             }
@@ -1052,7 +1057,8 @@ export function layoutDiagram(
     allocatedH: number,
     depth: number,
     currentGroupId?: string,
-    inCompact = false
+    inCompact = false,
+    inGrid = false
   ): void => {
     const sz = itemSizes.get(item) ?? { width: allocatedW, height: allocatedH };
 
@@ -1122,10 +1128,17 @@ export function layoutDiagram(
           sz.height,
           depth,
           currentGroupId,
-          inCompact
+          inCompact,
+          inGrid
         );
         if (i < n - 1) {
-          let gap = horizontalGapBetween(child, item.items[i + 1], n, inCompact);
+          let gap = horizontalGapBetween(
+            child,
+            item.items[i + 1],
+            n,
+            inCompact,
+            inGrid
+          );
           if (child.kind === 'spacer' || item.items[i + 1].kind === 'spacer') {
             const mirrorLeft = n - 2 - i;
             if (mirrorLeft >= 0 && mirrorLeft < n - 1) {
@@ -1135,7 +1148,8 @@ export function layoutDiagram(
                   item.items[mirrorLeft],
                   item.items[mirrorLeft + 1],
                   n,
-                  inCompact
+                  inCompact,
+                  inGrid
                 )
               );
             }
@@ -1161,7 +1175,8 @@ export function layoutDiagram(
           cSz.height,
           depth,
           currentGroupId,
-          inCompact
+          inCompact,
+          inGrid
         );
         if (i < n - 1) {
           curY +=
@@ -1174,6 +1189,7 @@ export function layoutDiagram(
 
     // group
     const groupCompact = inCompact || Boolean(item.compact || item.grid);
+    const groupInGrid = inGrid || Boolean(item.grid);
     const padX = groupCompact ? COMPACT_GROUP_PAD_X : GROUP_PAD_X;
     const padTop = groupCompact ? COMPACT_GROUP_PAD_TOP : GROUP_PAD_TOP;
     const gx = Math.round(x + (allocatedW - sz.width) / 2);
@@ -1203,7 +1219,8 @@ export function layoutDiagram(
         cSz.height,
         depth + 1,
         item.id,
-        groupCompact
+        groupCompact,
+        groupInGrid
       );
       if (i < n - 1) {
         curY +=

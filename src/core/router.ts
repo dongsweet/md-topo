@@ -1238,7 +1238,8 @@ function findPathAStar(
   endIy: number,
   startDir: { dx: number; dy: number },
   endInDir: { dx: number; dy: number },
-  obstacles: Rect[],
+  nodeObstacles: Rect[],
+  badgeObstacles: Rect[],
   usedSegments: Map<string, number>,
   routedSegs: OrthoSeg[],
   groups: PlacedGroup[]
@@ -1360,10 +1361,21 @@ function findPathAStar(
       const y2 = ys[niy];
 
       let blocked = false;
-      for (let o = 0; o < obstacles.length; o++) {
-        if (segmentHitsRect(x1, y1, x2, y2, obstacles[o])) {
+      for (let o = 0; o < nodeObstacles.length; o++) {
+        if (segmentHitsRect(x1, y1, x2, y2, nodeObstacles[o])) {
           blocked = true;
           break;
+        }
+      }
+      // Horizontal segments must never hide behind group title badges;
+      // vertical segments may cleanly pass underneath opaque badges (layered above wires in SVG).
+      const stepIsHorizontal = Math.abs(y1 - y2) < 0.5;
+      if (!blocked && stepIsHorizontal) {
+        for (let o = 0; o < badgeObstacles.length; o++) {
+          if (segmentHitsRect(x1, y1, x2, y2, badgeObstacles[o])) {
+            blocked = true;
+            break;
+          }
         }
       }
       if (blocked) continue;
@@ -1594,7 +1606,8 @@ function pickLabelPosition(
  */
 function routeCorridorZBends(
   preparedEdges: PreparedEdge[],
-  obstacles: Rect[],
+  nodeObstacles: Rect[],
+  badgeObstacles: Rect[],
   nodeObstacleById: Map<string, Rect>,
   groups: PlacedGroup[],
   routedSegs: OrthoSeg[],
@@ -1613,12 +1626,19 @@ function routeCorridorZBends(
     ignoreA: Rect | undefined,
     ignoreB: Rect | undefined
   ): boolean => {
-    for (const obs of obstacles) {
+    for (const obs of nodeObstacles) {
       if (obs === ignoreA || obs === ignoreB) continue;
       if (segmentHitsRect(x1, y1, x2, y2, obs)) return true;
     }
+    // Horizontal segments stay clear of group title badges; vertical segments may pass underneath opaque badges
+    if (Math.abs(y1 - y2) < 0.5) {
+      for (const b of badgeObstacles) {
+        if (segmentHitsRect(x1, y1, x2, y2, b)) return true;
+      }
+    }
     return false;
   };
+  const allObstacles = [...nodeObstacles, ...badgeObstacles];
 
   const overlapsExistingSeg = (
     x1: number,
@@ -1653,8 +1673,9 @@ function routeCorridorZBends(
     const fp = pe.from.port;
     const tp = pe.to.port;
 
-    // Horizontal corridor Z-bend (top <-> bottom, non-straight; <= 1px handled by straight aligned path)
-    if (fp.dx === 0 && tp.dx === 0 && Math.abs(fp.x - tp.x) > 1) {
+    // Horizontal corridor Z-bend (top <-> bottom, non-straight; near-aligned implicit ports handled by straight path)
+    const vAlignTol = pe.from.isAutoSpreadCandidate && pe.to.isAutoSpreadCandidate ? 2.5 : 1.0;
+    if (fp.dx === 0 && tp.dx === 0 && Math.abs(fp.x - tp.x) > vAlignTol) {
       const topToBottom =
         fp.side === 'bottom' &&
         tp.side === 'top' &&
@@ -1716,8 +1737,9 @@ function routeCorridorZBends(
       }
     }
 
-    // Vertical corridor Z-bend (left <-> right, non-straight; <= 1px handled by straight aligned path)
-    if (fp.dy === 0 && tp.dy === 0 && Math.abs(fp.y - tp.y) > 1) {
+    // Vertical corridor Z-bend (left <-> right, non-straight; near-aligned implicit ports handled by straight path)
+    const hAlignTol = pe.from.isAutoSpreadCandidate && pe.to.isAutoSpreadCandidate ? 2.5 : 1.0;
+    if (fp.dy === 0 && tp.dy === 0 && Math.abs(fp.y - tp.y) > hAlignTol) {
       const leftToRight =
         fp.side === 'right' &&
         tp.side === 'left' &&
@@ -1924,7 +1946,7 @@ function routeCorridorZBends(
               points,
               c.pe.from.node,
               c.pe.spec.label,
-              obstacles,
+              allObstacles,
               groups,
               labelPositions
             )
@@ -2087,7 +2109,8 @@ export function routeDiagram(
   }
 
   const nodeList = Array.from(nodes.values());
-  const obstacles: Rect[] = [];
+  const nodeObstacles: Rect[] = [];
+  const badgeObstacles: Rect[] = [];
   const nodeObstacleById = new Map<string, Rect>();
 
   for (const n of nodeList) {
@@ -2097,7 +2120,7 @@ export function routeDiagram(
       w: n.width + OBSTACLE_PAD * 2,
       h: n.height + OBSTACLE_PAD * 2,
     };
-    obstacles.push(r);
+    nodeObstacles.push(r);
     nodeObstacleById.set(n.id, r);
   }
 
@@ -2111,9 +2134,10 @@ export function routeDiagram(
       w: badgeW + 6,
       h: badgeH + 4,
     };
-    obstacles.push(rect);
+    badgeObstacles.push(rect);
     badgeRects.push({ group: g, rect });
   }
+  const obstacles = [...nodeObstacles, ...badgeObstacles];
 
   // Nudge implicit top ports of nodes that sit directly under their enclosing group's title badge
   // when there is clear space on the right portion of the node's top edge.
@@ -2178,7 +2202,8 @@ export function routeDiagram(
   // 6b. Route direct adjacent-corridor Z-bend edges with equal track spacing & crossing-free nesting
   routeCorridorZBends(
     preparedEdges,
-    obstacles,
+    nodeObstacles,
+    badgeObstacles,
     nodeObstacleById,
     groups,
     routedSegs,
@@ -2309,24 +2334,26 @@ export function routeDiagram(
     const pe = preparedEdges[idx];
     const { s, e } = stubs[idx];
 
+    const alignTol =
+      pe.from.isAutoSpreadCandidate && pe.to.isAutoSpreadCandidate ? 2.5 : 1.0;
     const alignedV =
-      Math.abs(pe.from.port.x - pe.to.port.x) <= 1.0 &&
+      Math.abs(pe.from.port.x - pe.to.port.x) <= alignTol &&
       pe.from.port.dx === 0 &&
       pe.to.port.dx === 0 &&
       Math.sign(pe.to.port.y - pe.from.port.y) === pe.from.port.dy &&
       Math.sign(pe.from.port.y - pe.to.port.y) === pe.to.port.dy;
     const alignedH =
-      Math.abs(pe.from.port.y - pe.to.port.y) <= 1.0 &&
+      Math.abs(pe.from.port.y - pe.to.port.y) <= alignTol &&
       pe.from.port.dy === 0 &&
       pe.to.port.dy === 0 &&
       Math.sign(pe.to.port.x - pe.from.port.x) === pe.from.port.dx &&
       Math.sign(pe.from.port.x - pe.to.port.x) === pe.to.port.dx;
 
     let points: Point[] | null = null;
-    if (
-      (alignedV || alignedH) &&
-      !obstacles.some((r) => segmentHitsRect(s.x, s.y, e.x, e.y, r))
-    ) {
+    const straightBlocked = alignedV
+      ? nodeObstacles.some((r) => segmentHitsRect(s.x, s.y, e.x, e.y, r))
+      : obstacles.some((r) => segmentHitsRect(s.x, s.y, e.x, e.y, r));
+    if ((alignedV || alignedH) && !straightBlocked) {
       if (alignedV) {
         const snapX = Math.round(((pe.from.port.x + pe.to.port.x) / 2) * 10) / 10;
         points = [
@@ -2355,7 +2382,8 @@ export function routeDiagram(
         endIy,
         { dx: pe.from.port.dx, dy: pe.from.port.dy },
         { dx: -pe.to.port.dx, dy: -pe.to.port.dy },
-        obstacles,
+        nodeObstacles,
+        badgeObstacles,
         usedSegments,
         routedSegs,
         groups

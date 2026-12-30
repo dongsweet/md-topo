@@ -407,18 +407,26 @@ function buildRoundedPolylinePath(
   return d;
 }
 
-function renderGroup(group: PlacedGroup, theme: ThemePalette): string {
+function renderGroupFrame(group: PlacedGroup, theme: ThemePalette): string {
   const tone = theme.tones[group.tone] ?? theme.tones.default;
-  const badgeW = estimateTextWidth(group.title, 12) + 20;
-  const badgeH = 22;
 
   return `
   <g class="mp-group" data-group-id="${esc(group.id)}">
     <rect x="${group.x}" y="${group.y}" width="${group.width}" height="${group.height}"
       rx="14" ry="14"
       fill="${tone.groupBg}" stroke="${tone.groupStroke}" stroke-width="1.5" stroke-dasharray="6 4" />
+  </g>`;
+}
+
+function renderGroupBadge(group: PlacedGroup, theme: ThemePalette): string {
+  const tone = theme.tones[group.tone] ?? theme.tones.default;
+  const badgeW = estimateTextWidth(group.title, 12) + 20;
+  const badgeH = 22;
+
+  return `
+  <g class="mp-group-badge" data-group-id="${esc(group.id)}">
     <rect x="${group.x + 12}" y="${group.y + 9}" width="${badgeW}" height="${badgeH}"
-      rx="6" ry="6" fill="${tone.groupBadgeBg}" />
+      rx="6" ry="6" fill="${tone.groupBadgeBg}" stroke="${tone.groupStroke}" stroke-width="0.9" />
     <text x="${group.x + 12 + badgeW / 2}" y="${group.y + 9 + badgeH / 2 + 4}"
       text-anchor="middle" font-size="12" font-weight="600" fill="${tone.groupBadgeText}"
       class="mp-text">${esc(group.title)}</text>
@@ -883,7 +891,10 @@ export function renderSvg(
     }
   }
 
-  const groupsSvg = sortedGroups.map((g) => renderGroup(g, theme)).join('');
+  const groupsSvg = sortedGroups.map((g) => renderGroupFrame(g, theme)).join('');
+  const groupBadgesSvg = sortedGroups
+    .map((g) => renderGroupBadge(g, theme))
+    .join('');
   const trunksSvg = layout.trunks
     .map((t) => renderTrunk(t, layout.links, theme, hSpans))
     .join('');
@@ -912,6 +923,7 @@ export function renderSvg(
   <g class="mp-groups">${groupsSvg}</g>
   <g class="mp-trunks">${trunksSvg}</g>
   <g class="mp-edges">${edgesSvg}</g>
+  <g class="mp-group-badges">${groupBadgesSvg}</g>
   <g class="mp-nodes">${nodesSvg}</g>
   ${legendSvg}
 </svg>`;

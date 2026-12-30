@@ -697,6 +697,40 @@ sw_l.top -.[a_link].-> sw_r.top : 跨区摆渡
       expect(layout.edges.length + layout.trunks.length).toBeGreaterThan(0);
     }
   });
+
+  it('keeps stacked grid columns aligned and routes vertical edges straight underneath opaque group title badges', () => {
+    const { layout, svg } = renderMdTopo(`
+group layer1 "1. 计算层（超长分组标题徽章覆盖首列卡片）" (amber):
+  grid: 240
+  row: q1, q2, q3
+
+group layer2 "2. 存储层（超长分组标题徽章覆盖首列卡片）" (green):
+  grid: 240
+  row: v1, v2, v3
+
+q1.bottom -> v1.top
+q2.bottom -> v2.top
+q3.bottom -> v3.top
+v2.right <-.-> v3.left
+`);
+
+    // Stacked grids keep exact column alignment even when an unlabeled edge links v2 <-> v3
+    expect(layout.nodes.get('q1')!.x).toBe(layout.nodes.get('v1')!.x);
+    expect(layout.nodes.get('q2')!.x).toBe(layout.nodes.get('v2')!.x);
+    expect(layout.nodes.get('q3')!.x).toBe(layout.nodes.get('v3')!.x);
+
+    // All three vertical links stay dead-straight (2 points) with no awkward U-detour around badges
+    for (const src of ['q1', 'q2', 'q3']) {
+      const edge = layout.edges.find((e) => e.spec.from.nodeId === src)!;
+      expect(edge.points.length).toBe(2);
+      expect(edge.points[0].x).toBe(edge.points[1].x);
+    }
+
+    // Group title badges render AFTER edges so vertical lines cleanly pass underneath opaque badges
+    expect(svg.indexOf('class="mp-group-badges"')).toBeGreaterThan(
+      svg.indexOf('class="mp-edges"')
+    );
+  });
 });
 
 describe('playground localStorage workspace storage', () => {
