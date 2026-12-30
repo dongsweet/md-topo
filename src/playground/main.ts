@@ -96,7 +96,7 @@ app.innerHTML = `
     </div>
 
     <div class="tool-bar">
-      <button class="btn active" id="btnPorts" title="切换显示/隐藏节点边缘的端口名">端口标签：开</button>
+      <button class="btn active" id="btnPorts" title="切换显示/隐藏节点边缘的端口圆点与端口名">端口标记：开</button>
       <button class="btn" id="btnTheme" title="切换浅色/深色主题">浅色主题</button>
       <button class="btn" id="btnCopySvg">复制 SVG</button>
       <button class="btn" id="btnDownloadSvg">导出 SVG</button>
@@ -520,7 +520,7 @@ function applyUiPrefs(): void {
   workspaceEl.classList.toggle('editor-collapsed', !uiPrefs.editorOpen);
   btnEditor.classList.toggle('active', uiPrefs.editorOpen);
 
-  btnPorts.textContent = showPorts ? '端口标签：开' : '端口标签：关';
+  btnPorts.textContent = showPorts ? '端口标记：开' : '端口标记：关';
   btnPorts.classList.toggle('active', showPorts);
   btnTheme.textContent = currentTheme === 'light' ? '浅色主题' : '深色主题';
 

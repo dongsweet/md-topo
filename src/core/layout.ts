@@ -382,8 +382,8 @@ function measureNode(
 
   const longestHPortLabel = Math.max(
     0,
-    ...node.ports.top.map((p) => estimateTextWidth(p, 11)),
-    ...node.ports.bottom.map((p) => estimateTextWidth(p, 11))
+    ...node.ports.top.filter((p) => p !== '_').map((p) => estimateTextWidth(p, 11)),
+    ...node.ports.bottom.filter((p) => p !== '_').map((p) => estimateTextWidth(p, 11))
   );
   const hPortSlot = Math.max(54, longestHPortLabel + 24);
   const minPortWidth = maxHPorts > 0 ? maxHPorts * hPortSlot + 36 : 0;
@@ -522,6 +522,8 @@ function buildNodePorts(
     const insetY = Math.min(14, height * 0.16);
 
     for (let i = 0; i < count; i++) {
+      // `_` acts as an invisible positional port slot spacer (consistent with `row: _, a, _`)
+      if (names[i] === '_') continue;
       // (i + 0.5) / count gives wide breathing room: 1->50%, 2->25%/75%, 3->16.7%/50%/83.3%
       const ratio = (i + 0.5) / count;
       let px = x + width / 2;
@@ -549,6 +551,7 @@ function buildNodePorts(
         dx: n.dx,
         dy: n.dy,
         isExplicit: true,
+        isConnected: false,
       };
       ports.set(names[i], placedPort);
       explicitPorts.push(placedPort);
@@ -1245,6 +1248,23 @@ export function layoutDiagram(
     placedBuses,
     { width: baseWidth, height: baseHeight }
   );
+
+  // Mark explicit ports that actually have at least one connected edge or trunk drop
+  const markConnected = (nodeId: string, port: PlacedPort) => {
+    if (!port.isExplicit) return;
+    const node = placedNodes.get(nodeId);
+    const target = node?.ports.get(port.name);
+    if (target) target.isConnected = true;
+  };
+  for (const edge of routedEdges) {
+    markConnected(edge.spec.from.nodeId, edge.fromPort);
+    markConnected(edge.spec.to.nodeId, edge.toPort);
+  }
+  for (const trunk of routedTrunks) {
+    for (const drop of trunk.drops) {
+      markConnected(drop.nodeId, drop.port);
+    }
+  }
 
   // Expand canvas bounds if outer bypass routes extend beyond initial padding
   let minX = 0;

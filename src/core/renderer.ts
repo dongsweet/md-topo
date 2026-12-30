@@ -491,40 +491,37 @@ function renderNodeShape(node: PlacedNode, tone: TonePalette): string {
   }
 }
 
-function renderPortBadge(
-  port: PlacedPort,
-  theme: ThemePalette,
-  showLabel: boolean
-): string {
-  let labelSvg = '';
-  if (showLabel) {
-    let lx = port.x;
-    let ly = port.y;
-    let anchor = 'middle';
+function renderPortBadge(port: PlacedPort, theme: ThemePalette): string {
+  const connected = port.isConnected !== false;
+  let lx = port.x;
+  let ly = port.y;
+  let anchor = 'middle';
 
-    if (port.side === 'top') {
-      ly = port.y + 14;
-    } else if (port.side === 'bottom') {
-      ly = port.y - 8;
-    } else if (port.side === 'left') {
-      lx = port.x + 8;
-      ly = port.y + 3.5;
-      anchor = 'start';
-    } else if (port.side === 'right') {
-      lx = port.x - 8;
-      ly = port.y + 3.5;
-      anchor = 'end';
-    }
-
-    labelSvg = `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}"
-      font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
-      fill="${theme.portLabelText}" class="mp-port-label">${esc(port.name)}</text>`;
+  if (port.side === 'top') {
+    ly = port.y + 14;
+  } else if (port.side === 'bottom') {
+    ly = port.y - 8;
+  } else if (port.side === 'left') {
+    lx = port.x + 8;
+    ly = port.y + 3.5;
+    anchor = 'start';
+  } else if (port.side === 'right') {
+    lx = port.x - 8;
+    ly = port.y + 3.5;
+    anchor = 'end';
   }
 
+  const opacityAttr = connected ? '' : ' opacity="0.48"';
+  const pinStroke = connected ? theme.portStroke : theme.edge;
+  const pinDash = connected ? '' : ' stroke-dasharray="2 1.5"';
+  const pinClass = connected ? 'mp-port-pin' : 'mp-port-pin mp-port-idle';
+
   return `
-    ${labelSvg}
+    <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}"
+      font-size="10.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+      fill="${theme.portLabelText}"${opacityAttr} class="mp-port-label">${esc(port.name)}</text>
     <circle cx="${port.x.toFixed(1)}" cy="${port.y.toFixed(1)}" r="4"
-      fill="${theme.portFill}" stroke="${theme.portStroke}" stroke-width="1.8" class="mp-port-pin" />`;
+      fill="${theme.portFill}" stroke="${pinStroke}" stroke-width="1.8"${pinDash}${opacityAttr} class="${pinClass}" />`;
 }
 
 function renderNode(node: PlacedNode, theme: ThemePalette): string {
@@ -554,9 +551,10 @@ function renderNode(node: PlacedNode, theme: ThemePalette): string {
     })
     .join('\n    ');
 
-  const portsSvg = node.explicitPorts
-    .map((p) => renderPortBadge(p, theme, node.showPorts))
-    .join('');
+  // When `showPorts` is false (`ports: hide`), hide both port labels and port pins for a uniform clean look
+  const portsSvg = node.showPorts
+    ? node.explicitPorts.map((p) => renderPortBadge(p, theme)).join('')
+    : '';
 
   return `
   <g class="mp-node" data-node-id="${esc(node.id)}">

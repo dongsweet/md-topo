@@ -731,6 +731,40 @@ v2.right <-.-> v3.left
       svg.indexOf('class="mp-edges"')
     );
   });
+
+  it('supports invisible `_` port spacers, hides pins+labels under ports:hide, and styles idle ports under ports:show', () => {
+    const dsl = `
+sw: 交换机 (blue)
+  bottom: vol, idle_port
+vol: 逻辑卷 (cylinder, green)
+  top: in_vol, _
+
+row: sw
+row: vol
+
+sw.vol -> vol.in_vol
+`;
+
+    // 1. Default ports:show -> `_` spacer reserves slot without rendering pin/label;
+    //    connected port (`vol`, `in_vol`) is marked connected; unconnected `idle_port` gets `mp-port-idle`
+    const shown = renderMdTopo(dsl, { showPorts: true });
+    const volNode = shown.layout.nodes.get('vol')!;
+    const swNode = shown.layout.nodes.get('sw')!;
+
+    expect(volNode.explicitPorts.map((p) => p.name)).toEqual(['in_vol']);
+    // `in_vol` sits on the left half (25% slot), not centered at 50%
+    expect(volNode.ports.get('in_vol')!.x).toBeLessThan(volNode.x + volNode.width * 0.45);
+    expect(volNode.ports.get('in_vol')!.isConnected).toBe(true);
+    expect(swNode.ports.get('vol')!.isConnected).toBe(true);
+    expect(swNode.ports.get('idle_port')!.isConnected).toBe(false);
+    expect(shown.svg).toContain('mp-port-idle');
+    expect(shown.svg).not.toContain('>_</text>');
+
+    // 2. ports:hide -> BOTH port pins and port labels are completely hidden for uniform clean look
+    const hidden = renderMdTopo(dsl, { showPorts: false });
+    expect(hidden.svg).not.toContain('mp-port-pin');
+    expect(hidden.svg).not.toContain('mp-port-label');
+  });
 });
 
 describe('playground localStorage workspace storage', () => {

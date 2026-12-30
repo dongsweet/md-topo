@@ -145,6 +145,7 @@ export interface PlacedPort {
   dx: number;
   dy: number;
   isExplicit: boolean;
+  isConnected?: boolean;
 }
 
 export interface PlacedNode {
