@@ -1280,11 +1280,13 @@ export function layoutDiagram(
       maxY = Math.max(maxY, pt.y + 36);
     }
     if (edge.labelPos && edge.spec.label) {
-      const lw = estimateTextWidth(edge.spec.label, 12) + 20;
+      const lines = edge.spec.label.split('\n');
+      const lw = Math.max(0, ...lines.map((l) => estimateTextWidth(l, 12))) + 20;
+      const lh = lines.length === 1 ? 24 : lines.length * 15 + 14;
       minX = Math.min(minX, edge.labelPos.x - lw / 2 - 12);
       maxX = Math.max(maxX, edge.labelPos.x + lw / 2 + 12);
-      minY = Math.min(minY, edge.labelPos.y - 24);
-      maxY = Math.max(maxY, edge.labelPos.y + 24);
+      minY = Math.min(minY, edge.labelPos.y - lh / 2 - 12);
+      maxY = Math.max(maxY, edge.labelPos.y + lh / 2 + 12);
     }
   }
 
@@ -1296,7 +1298,8 @@ export function layoutDiagram(
       maxY = Math.max(maxY, pt.y + 36);
     }
     if (trunk.labelPos && trunk.spec.label) {
-      const lw = estimateTextWidth(trunk.spec.label, 12) + 20;
+      const lines = trunk.spec.label.split('\n');
+      const lw = Math.max(0, ...lines.map((l) => estimateTextWidth(l, 12))) + 20;
       minX = Math.min(minX, trunk.labelPos.x - lw / 2 - 12);
       maxX = Math.max(maxX, trunk.labelPos.x + lw / 2 + 12);
     }

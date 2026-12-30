@@ -765,6 +765,15 @@ sw.vol -> vol.in_vol
     expect(hidden.svg).not.toContain('mp-port-pin');
     expect(hidden.svg).not.toContain('mp-port-label');
   });
+
+  it('renders multi-line edge labels using \\n as separate centered SVG text lines', () => {
+    const { svg } = renderMdTopo(`
+row: a, b
+a.right <-> b.left : 跨租户隔离\\n网络ACL
+`);
+    expect(svg).toContain('>跨租户隔离</text>');
+    expect(svg).toContain('>网络ACL</text>');
+  });
 });
 
 describe('playground localStorage workspace storage', () => {

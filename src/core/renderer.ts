@@ -569,16 +569,31 @@ function renderLabelPill(
   pos: Point,
   theme: ThemePalette
 ): string {
-  const lw = estimateTextWidth(text, 12) + 14;
-  const lh = 20;
+  const lines = text.split('\n');
+  const maxLineW = Math.max(
+    0,
+    ...lines.map((l) => estimateTextWidth(l, 11.5))
+  );
+  const lw = maxLineW + 14;
+  const lineHeight = 14.5;
+  const lh = lines.length === 1 ? 20 : Math.ceil(lines.length * lineHeight + 8);
+  const totalSpan = (lines.length - 1) * lineHeight;
+  const firstBaselineY = pos.y - totalSpan / 2 + 4;
+
+  const textSvg = lines
+    .map(
+      (line, idx) => `<text x="${pos.x.toFixed(1)}" y="${(firstBaselineY + idx * lineHeight).toFixed(1)}"
+        text-anchor="middle" font-size="11.5" font-weight="500"
+        fill="${theme.edgeLabelText}" class="mp-text">${esc(line)}</text>`
+    )
+    .join('\n      ');
+
   return `
     <g class="mp-edge-label">
       <rect x="${(pos.x - lw / 2).toFixed(1)}" y="${(pos.y - lh / 2).toFixed(1)}"
         width="${lw}" height="${lh}" rx="5" ry="5"
         fill="${theme.edgeLabelBg}" stroke="${theme.edgeLabelBorder}" stroke-width="1" />
-      <text x="${pos.x.toFixed(1)}" y="${(pos.y + 4).toFixed(1)}"
-        text-anchor="middle" font-size="11.5" font-weight="500"
-        fill="${theme.edgeLabelText}" class="mp-text">${esc(text)}</text>
+      ${textSvg}
     </g>`;
 }
 

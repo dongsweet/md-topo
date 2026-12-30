@@ -1492,8 +1492,10 @@ function pickLabelPosition(
 ): Point | undefined {
   if (points.length < 2) return undefined;
 
-  const halfW = (estimateTextWidth(labelText, 11.5) + 14) / 2;
-  const halfH = 10;
+  const lines = labelText.split('\n');
+  const maxLineW = Math.max(0, ...lines.map((l) => estimateTextWidth(l, 11.5)));
+  const halfW = (maxLineW + 14) / 2;
+  const halfH = (lines.length === 1 ? 20 : Math.ceil(lines.length * 14.5 + 8)) / 2;
 
   const boxHitsObstacle = (cx: number, cy: number): boolean => {
     const labelBox: Rect = {
