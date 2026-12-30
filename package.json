@@ -3,9 +3,33 @@
   "version": "0.1.0",
   "description": "Markdown topology & flowchart extension with explicit layout containers, multi-port nodes, and smart orthogonal routing.",
   "type": "module",
+  "main": "./dist-lib/core.cjs",
+  "module": "./dist-lib/core.mjs",
+  "types": "./dist-lib/types/core/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist-lib/types/core/index.d.ts",
+      "import": "./dist-lib/core.mjs",
+      "require": "./dist-lib/core.cjs"
+    },
+    "./markdown": {
+      "types": "./dist-lib/types/markdown/plugin.d.ts",
+      "import": "./dist-lib/markdown.mjs",
+      "require": "./dist-lib/markdown.cjs"
+    },
+    "./dsl-spec": "./docs/DSL_SPEC.md"
+  },
+  "files": [
+    "dist-lib",
+    "docs/DSL_SPEC.md",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json",
+    "build": "tsc --noEmit && vite build && npm run build:lib",
+    "prepare": "npm run build:lib",
     "preview": "vite preview",
     "test": "vitest run"
   },
