@@ -33,4 +33,4 @@
 - **语法演进同步**：凡在 `src/core/` 新增或修改 DSL 语法，必须同步更新 [docs/DSL_SPEC.md](./docs/DSL_SPEC.md) 并在 `tests/core.test.ts` 中补充对应单测。
 - **验证与版本管理**：
   - 每次改动后运行 `npm test` 与 `npm run build` 确保零错误；
-  - 每完成一项独立功能或修复并通过验证后，在本地创建一个清晰的 git commit（未获明确指示前不自动 `git push`）。
+  - 每完成一项独立功能或修复并通过验证后，在本地创建一个清晰的 git commit 并推送至远端 `origin/main`。
