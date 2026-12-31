@@ -93,6 +93,49 @@ ops_zone.bottom -[biz]-> ops_acc.top
 
 ---
 
+## 命令行一键渲染 & API 调用
+
+无需启动浏览器或自行编译 TypeScript，仓库内置了开箱即用的 CLI 脚本 `scripts/render.mjs`（基于预构建的 `dist-lib/core.mjs`）：
+
+```bash
+# 渲染 .md（自动提取 ```mdtopo 代码块）或 .mdtopo 为同名 .svg
+npm run render -- path/to/diagram.md
+
+# 指定输出路径并同时导出 2x 高清 PNG（自动调用本机 Chrome / Edge）
+node scripts/render.mjs path/to/diagram.md -o out.svg --png
+
+# 仅导出 PNG，并覆盖主题/端口可见性
+node scripts/render.mjs path/to/diagram.md -o out.png --theme dark --ports hide
+
+# 仅校验语法与画布尺寸（不落盘）
+node scripts/render.mjs path/to/diagram.md --check
+```
+
+Node.js / ESM 程序化调用：
+
+```js
+import { renderMdTopo } from 'md-topo'; // 或 './dist-lib/core.mjs'
+
+const { svg } = renderMdTopo(source, {
+  theme: 'light',   // 'light' | 'dark'
+  showPorts: true,  // true | false
+});
+```
+
+Markdown 集成（`markdown-it` 插件）：
+
+```js
+import MarkdownIt from 'markdown-it';
+import { mdTopoMarkdownItPlugin } from 'md-topo/markdown'; // 或 './dist-lib/markdown.mjs'
+
+const md = new MarkdownIt().use(mdTopoMarkdownItPlugin);
+const html = md.render(markdownText);
+```
+
+完整 DSL 语法规范与 AI 画图提示词请见 [docs/DSL_SPEC.md](./docs/DSL_SPEC.md)。
+
+---
+
 ## 本地运行与开发
 
 ```bash
@@ -102,10 +145,13 @@ npm install
 # 启动实时预览 Playground（默认 http://localhost:5173）
 npm run dev
 
+# 命令行渲染（支持 .md / .mdtopo -> .svg / .png）
+npm run render -- <input.md> --png
+
 # 运行单元测试
 npm test
 
-# TypeScript 类型检查 + 生产构建
+# TypeScript 类型检查 + Playground 与库产物全量构建
 npm run build
 ```
 
@@ -125,8 +171,13 @@ src/
 ├── markdown/
 │   └── plugin.ts       # markdown-it 插件与 Markdown 混合渲染器
 └── playground/         # 交互式浏览器实时编辑器与预设示例
+scripts/
+└── render.mjs          # 零依赖 CLI 渲染器（.md / .mdtopo -> .svg / .png）
+docs/
+└── DSL_SPEC.md         # 权威 DSL 语法规范与 AI 画图指南
 tests/
-└── core.test.ts        # 解析、排版、布线与 Markdown 集成测试
+├── core.test.ts        # 解析、排版、布线与 Markdown 集成测试
+└── cli.test.mjs        # CLI 参数解析、代码块提取与端到端渲染测试
 ```
 
 ---

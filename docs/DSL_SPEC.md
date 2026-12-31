@@ -1,6 +1,47 @@
 # md-topo DSL 规范与大模型画图指南（v0.1）
 
 > 本文档是 `md-topo` 语法的**唯一事实来源（Single Source of Truth）**，可直接作为外部大模型（DeepSeek / Qwen / Claude / GPT / 本地模型）的 System Prompt 或 Knowledge 参考文档使用。
+>
+> **给 AI Agent / 自动化调用者的快速提示**：仅画图或渲染出图时，**不要阅读 `src/core/*.ts` 源码**，直接按本规范编写 DSL 并使用下方一行 CLI 命令渲染为 `.svg` / `.png` 即可。
+
+---
+
+## 0. 快速调用与渲染出图（CLI / Node API）
+
+### 命令行一键渲染（推荐）
+
+`scripts/render.mjs` 直接加载已构建的 `dist-lib/core.mjs`，支持直接输入 `.md`（自动提取 ```` ```mdtopo ```` / ```` ```mdplot ```` 代码块）或纯 `.mdtopo` 文件：
+
+```bash
+# 1. 在输入文件同目录生成同名 .svg
+node <md-topo仓库路径>/scripts/render.mjs <input.md>
+
+# 2. 同时导出 .svg 和 2x 高清 .png（依赖本机 Chrome/Edge）
+node <md-topo仓库路径>/scripts/render.mjs <input.md> -o <out.svg> --png
+
+# 3. 仅导出 PNG（-o 以 .png 结尾自动只生成 PNG）
+node <md-topo仓库路径>/scripts/render.mjs <input.md> -o <out.png>
+
+# 4. 仅校验语法与尺寸（不写文件，适合快速自检）
+node <md-topo仓库路径>/scripts/render.mjs <input.md> --check
+```
+
+常用参数：
+- `-o, --out <path>`：输出 `.svg` / `.png` 路径或目录（多图 `.md` 自动加 `-1`、`-2` 后缀；传 `-` 输出 SVG 到 stdout）
+- `--png` / `--scale <n>`：额外导出高清 PNG，默认 `--scale 2`（2× Retina）
+- `--theme light|dark` / `--ports show|hide`：覆盖围栏参数与 DSL 顶部声明
+- `--block <n>`：当 `.md` 含多个 `mdtopo` 代码块时，仅渲染第 `n` 个（从 1 开始）
+
+### Node.js / JS 程序化调用
+
+```js
+import { renderMdTopo } from '<md-topo仓库路径>/dist-lib/core.mjs';
+
+const { svg, spec, layout } = renderMdTopo(dslSource, {
+  theme: 'light',    // 可选：'light' | 'dark'（默认读取 DSL 的 theme: 或 'light'）
+  showPorts: true,   // 可选：true | false（默认读取 DSL 的 ports: 或 true）
+});
+```
 
 ---
 
